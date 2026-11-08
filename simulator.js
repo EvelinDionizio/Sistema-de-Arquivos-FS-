@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 /**
- * SIMULADOR DE SISTEMA DE ARQUIVOS E ALOCAÇÃO FÍSICA EM DISCO
- * Disciplina: Sistemas Operacionais
+ * SIMULADOR DE SISTEMA DE ARQUIVOS E ENTRADA/SAÍDA (ETAPAS 1 E 2)
+ * Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva
  * 
- * Funcionalidades:
+ * Funcionalidades da ETAPA 1 (Sistema de Arquivos):
  * 1. Hierarquia em Árvore (Diretórios, arquivos, caminhos absolutos e relativos)
  * 2. Operações CRUD (Create, Read, Update, Delete)
  * 3. Mapeamento e Alocação Física de Blocos (Indexada/i-node, Contígua, Encadeada/FAT)
  * 4. Diagnóstico do Disco (Mapa gráfico, Fragmentação Interna, Fragmentação Externa, Compactação)
+ * 
+ * Funcionalidades da ETAPA 2 (Entrada/Saída):
+ * 1. Integração com o Sistema de Arquivos (Operações traduzidas em requisições de E/S de disco)
+ * 2. Escalonamento do Braço de Disco (SSTF, SCAN, C-SCAN, FCFS)
+ * 3. Gerenciamento de SSDs e Desgaste de Células (Wear Leveling, FTL e Páginas/Blocos)
+ * 4. Redundância e Tolerância a Falhas via RAID (RAID 0, RAID 1, RAID 4, RAID 5 com cálculo real de XOR)
  */
 
 const readline = require('readline');
@@ -43,18 +49,18 @@ function formatSize(bytes) {
 }
 
 // ==========================================
-// CAMADA FÍSICA DO DISCO
+// CAMADA FÍSICA DO DISCO TRADICIONAL (ETAPA 1)
 // ==========================================
 class DiskBlock {
     constructor(id) {
         this.id = id;
-        this.type = 'FREE'; // 'FREE' | 'INODE' | 'DATA'
+        this.type = 'FREE'; // 'FREE' | 'INODE' | 'DADO'
         this.tag = '[LIVRE]';
         this.occupiedBytes = 0;
         this.filePath = null;
-        this.blockIndex = null; // 1-based index within file data blocks
+        this.blockIndex = null;
         this.details = '';
-        this.nextBlock = null;  // For linked allocation
+        this.nextBlock = null;
     }
 
     setFree() {
@@ -71,7 +77,7 @@ class DiskBlock {
 class SimulatedDisk {
     constructor(totalBlocks = 16, blockSize = 4096) {
         this.totalBlocks = totalBlocks;
-        this.blockSize = blockSize; // 4 KB padrão
+        this.blockSize = blockSize;
         this.blocks = Array.from({ length: totalBlocks }, (_, i) => new DiskBlock(i));
     }
 
@@ -83,17 +89,6 @@ class SimulatedDisk {
         return this.blocks.filter(b => b.type === 'FREE').length;
     }
 
-    get freeBlocksBytes() {
-        return this.freeBlocksCount * this.blockSize;
-    }
-
-    findFreeBlock(startIndex = 0) {
-        for (let i = startIndex; i < this.totalBlocks; i++) {
-            if (this.blocks[i].type === 'FREE') return i;
-        }
-        return -1;
-    }
-
     findFreeBlocks(count) {
         const free = [];
         for (let i = 0; i < this.totalBlocks && free.length < count; i++) {
@@ -101,7 +96,7 @@ class SimulatedDisk {
                 free.push(i);
             }
         }
-        return free.length === count ? free : null;
+        return free.length >= count ? free : null;
     }
 
     findContiguousFreeBlocks(count) {
@@ -123,7 +118,6 @@ class SimulatedDisk {
         return null;
     }
 
-    // Calcula fragmentação externa (blocos livres totais vs maior segmento contíguo)
     getExternalFragmentationStats() {
         let maxContiguous = 0;
         let currentContiguous = 0;
@@ -148,7 +142,6 @@ class SimulatedDisk {
             }
         }
 
-        // Fragmentação externa ocorre quando há blocos livres mas fragmentados
         const fragmentedFreeBlocks = totalFree - maxContiguous;
         const fragmentedBytes = fragmentedFreeBlocks * this.blockSize;
 
@@ -162,16 +155,595 @@ class SimulatedDisk {
     }
 
     freePath(filePath) {
-        for (const block of this.blocks) {
-            if (block.filePath === filePath) {
-                block.setFree();
+        this.blocks.forEach(b => {
+            if (b.filePath === filePath) {
+                b.setFree();
             }
-        }
+        });
     }
 }
 
 // ==========================================
-// SISTEMA DE ARQUIVOS E HIERARQUIA
+// ESCALONAMENTO DO BRAÇO DO DISCO (ETAPA 2.2)
+// SSTF, SCAN, C-SCAN, FCFS
+// ==========================================
+class DiskScheduler {
+    constructor(initialHead = 53, maxTracks = 200, defaultAlgo = 'SSTF') {
+        this.head = initialHead;
+        this.maxTracks = maxTracks;
+        this.defaultAlgo = defaultAlgo.toUpperCase();
+        this.direction = 'UP';
+    }
+
+    schedule(requests, head = null, algo = null, direction = null) {
+        const startHead = head !== null ? head : this.head;
+        const algorithm = (algo || this.defaultAlgo).toUpperCase();
+        const dir = (direction || this.direction).toUpperCase();
+
+        if (!requests || requests.length === 0) {
+            return {
+                algoName: 'SSTF (Shortest Seek Time First)',
+                initialHead: startHead,
+                order: [startHead],
+                expression: '0',
+                steps: [0],
+                totalMovement: 0
+            };
+        }
+
+        switch (algorithm) {
+            case 'SCAN':
+                return this._scan(requests, startHead, dir);
+            case 'C-SCAN':
+            case 'CSCAN':
+                return this._cScan(requests, startHead);
+            case 'FCFS':
+                return this._fcfs(requests, startHead);
+            case 'SSTF':
+            default:
+                return this._sstf(requests, startHead);
+        }
+    }
+
+    _sstf(requests, head) {
+        let curr = head;
+        const pending = [...requests];
+        const order = [head];
+        const steps = [];
+        const exprParts = [];
+
+        while (pending.length > 0) {
+            let closestIdx = 0;
+            let minDiff = Math.abs(pending[0] - curr);
+
+            for (let i = 1; i < pending.length; i++) {
+                const diff = Math.abs(pending[i] - curr);
+                if (diff < minDiff) {
+                    minDiff = diff;
+                    closestIdx = i;
+                }
+            }
+
+            const closest = pending[closestIdx];
+            exprParts.push(`|${curr}-${closest}|`);
+            steps.push(minDiff);
+            curr = closest;
+            order.push(curr);
+            pending.splice(closestIdx, 1);
+        }
+
+        return {
+            algoName: 'SSTF (Shortest Seek Time First)',
+            initialHead: head,
+            order,
+            expression: exprParts.join(' + '),
+            steps,
+            totalMovement: steps.reduce((a, b) => a + b, 0)
+        };
+    }
+
+    _scan(requests, head, direction = 'UP') {
+        let curr = head;
+        const order = [head];
+        const steps = [];
+        const exprParts = [];
+
+        const greater = requests.filter(t => t >= head).sort((a, b) => a - b);
+        const lesser = requests.filter(t => t < head).sort((a, b) => b - a);
+
+        const sequence = [];
+        if (direction === 'UP') {
+            sequence.push(...greater);
+            if (lesser.length > 0) {
+                sequence.push(this.maxTracks - 1);
+                sequence.push(...lesser);
+            }
+        } else {
+            sequence.push(...lesser);
+            if (greater.length > 0) {
+                sequence.push(0);
+                sequence.push(...greater);
+            }
+        }
+
+        for (const target of sequence) {
+            if (target === curr) continue;
+            const diff = Math.abs(curr - target);
+            exprParts.push(`|${curr}-${target}|`);
+            steps.push(diff);
+            curr = target;
+            order.push(curr);
+        }
+
+        return {
+            algoName: `SCAN (Elevador - Direção ${direction})`,
+            initialHead: head,
+            order,
+            expression: exprParts.join(' + ') || '0',
+            steps,
+            totalMovement: steps.reduce((a, b) => a + b, 0)
+        };
+    }
+
+    _cScan(requests, head) {
+        let curr = head;
+        const order = [head];
+        const steps = [];
+        const exprParts = [];
+
+        const greater = requests.filter(t => t >= head).sort((a, b) => a - b);
+        const lesser = requests.filter(t => t < head).sort((a, b) => a - b);
+
+        const sequence = [...greater];
+        if (lesser.length > 0) {
+            sequence.push(this.maxTracks - 1);
+            sequence.push(0);
+            sequence.push(...lesser);
+        }
+
+        for (const target of sequence) {
+            if (target === curr) continue;
+            const diff = Math.abs(curr - target);
+            exprParts.push(`|${curr}-${target}|`);
+            steps.push(diff);
+            curr = target;
+            order.push(curr);
+        }
+
+        return {
+            algoName: 'C-SCAN (Circular SCAN)',
+            initialHead: head,
+            order,
+            expression: exprParts.join(' + ') || '0',
+            steps,
+            totalMovement: steps.reduce((a, b) => a + b, 0)
+        };
+    }
+
+    _fcfs(requests, head) {
+        let curr = head;
+        const order = [head];
+        const steps = [];
+        const exprParts = [];
+
+        for (const target of requests) {
+            const diff = Math.abs(curr - target);
+            exprParts.push(`|${curr}-${target}|`);
+            steps.push(diff);
+            curr = target;
+            order.push(curr);
+        }
+
+        return {
+            algoName: 'FCFS (First-Come, First-Served)',
+            initialHead: head,
+            order,
+            expression: exprParts.join(' + ') || '0',
+            steps,
+            totalMovement: steps.reduce((a, b) => a + b, 0)
+        };
+    }
+
+    static formatOutput(res) {
+        const lines = [];
+        lines.push(`Posição atual da cabeça de leitura: Trilha ${res.initialHead}`);
+        lines.push(`--- ESCALONAMENTO DE DISCO: ${res.algoName} ---`);
+        lines.push(`Ordem de Atendimento: ${res.order.join(' -> ')}`);
+        lines.push(`Deslocamento da Cabeça: ${res.expression}`);
+        const stepsStr = res.steps.join(' + ');
+        lines.push(`Total de Movimento: ${stepsStr} = ${res.totalMovement} trilhas`);
+        return lines.join('\n');
+    }
+}
+
+// ==========================================
+// REDUNDÂNCIA E TOLERÂNCIA A FALHAS VIA RAID (ETAPA 2.3)
+// RAID 0, 1, 4, 5 com cálculo real de XOR
+// ==========================================
+class RAIDArray {
+    constructor(level = 'RAID 5', numDisks = 3, blockSize = 4096) {
+        this.level = level.toUpperCase();
+        this.numDisks = numDisks;
+        this.blockSize = blockSize;
+        this.failedDisks = new Set();
+        this.storedFiles = new Map();
+    }
+
+    setLevel(level, numDisks = null) {
+        const lvl = level.toUpperCase();
+        if (!['RAID 0', 'RAID 1', 'RAID 4', 'RAID 5'].includes(lvl)) {
+            throw new Error("Nível RAID inválido. Escolha entre: RAID 0, RAID 1, RAID 4, RAID 5.");
+        }
+        this.level = lvl;
+        if (numDisks !== null) {
+            if (lvl === 'RAID 1' && numDisks < 2) throw new Error("RAID 1 requer pelo menos 2 discos.");
+            if (['RAID 4', 'RAID 5'].includes(lvl) && numDisks < 3) throw new Error(`${lvl} requer pelo menos 3 discos.`);
+            this.numDisks = numDisks;
+        }
+        this.failedDisks.clear();
+    }
+
+    writeFile(filePath, sizeBytes, content = null) {
+        const parts = filePath.split('/');
+        const baseName = parts[parts.length - 1];
+        const nameClean = baseName.includes('.') ? baseName.split('.')[0] : baseName;
+        const formattedTitle = nameClean.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+
+        const neededBlocks = Math.max(1, Math.ceil(sizeBytes / this.blockSize));
+        const blocksData = [];
+        let remaining = sizeBytes;
+
+        for (let bIdx = 0; bIdx < neededBlocks; bIdx++) {
+            const bSize = Math.min(this.blockSize, remaining);
+            remaining -= bSize;
+
+            const buf = Buffer.alloc(this.blockSize, 0);
+            if (content) {
+                const chunkStr = content.slice(bIdx * this.blockSize, (bIdx + 1) * this.blockSize);
+                buf.write(chunkStr, 0, 'utf8');
+            } else {
+                buf.write(`[${baseName}:Bloco${bIdx + 1}]`, 0, 'utf8');
+            }
+            blocksData.push({ partNum: bIdx + 1, size: bSize, buffer: buf });
+        }
+
+        const stripes = [];
+        const distributionLines = [];
+
+        if (this.level === 'RAID 5') {
+            const dataPerStripe = this.numDisks - 1;
+            const numStripes = Math.ceil(blocksData.length / dataPerStripe);
+
+            for (let sIdx = 0; sIdx < numStripes; sIdx++) {
+                const parityDisk = this.numDisks - (sIdx % this.numDisks);
+                const dataDiskIds = [];
+                for (let d = 1; d <= this.numDisks; d++) {
+                    if (d !== parityDisk) dataDiskIds.push(d);
+                }
+
+                const stripeChunks = blocksData.slice(sIdx * dataPerStripe, (sIdx + 1) * dataPerStripe);
+                const paddedChunks = [...stripeChunks];
+                while (paddedChunks.length < dataPerStripe) {
+                    paddedChunks.push({ partNum: null, size: 0, buffer: Buffer.alloc(this.blockSize, 0) });
+                }
+
+                // Cálculo matemático do XOR de paridade
+                const parityBuf = Buffer.alloc(this.blockSize, 0);
+                for (const chunk of paddedChunks) {
+                    for (let i = 0; i < this.blockSize; i++) {
+                        parityBuf[i] ^= chunk.buffer[i];
+                    }
+                }
+
+                const diskAlloc = {};
+                paddedChunks.forEach((chunk, idx) => {
+                    const dId = dataDiskIds[idx];
+                    let label = '[PADDING]';
+                    if (chunk.partNum !== null) {
+                        const partFormatted = String(chunk.partNum).padStart(2, '0');
+                        label = `Bloco ${partFormatted}: Dados da ${formattedTitle} - Part ${chunk.partNum} (${formatSize(chunk.size)})`;
+                    }
+                    diskAlloc[dId] = {
+                        type: 'DATA',
+                        partNum: chunk.partNum,
+                        label,
+                        buffer: chunk.buffer,
+                        size: chunk.size
+                    };
+                });
+
+                const activeParts = stripeChunks.map(c => `Bloco ${String(c.partNum).padStart(2, '0')}`).join(', ');
+                const parityLabel = `PARIDADE : XOR(${activeParts})`;
+                diskAlloc[parityDisk] = {
+                    type: 'PARITY',
+                    partNum: null,
+                    label: parityLabel,
+                    buffer: parityBuf,
+                    size: this.blockSize
+                };
+
+                stripes.push({ stripeIdx: sIdx, parityDisk, diskAlloc });
+
+                for (let d = 1; d <= this.numDisks; d++) {
+                    distributionLines.push(`Disco ${d}: [${diskAlloc[d].label}]`);
+                }
+            }
+        } else if (this.level === 'RAID 1') {
+            blocksData.forEach((chunk, bIdx) => {
+                const diskAlloc = {};
+                const partFmt = String(chunk.partNum).padStart(2, '0');
+                const origLabel = `Bloco ${partFmt}: Dados de ${formattedTitle} - Part ${chunk.partNum} (${formatSize(chunk.size)})`;
+                const mirrorLabel = `ESPELHO : Cópia Bloco ${partFmt} (${formatSize(chunk.size)})`;
+
+                diskAlloc[1] = { type: 'DATA', partNum: chunk.partNum, label: origLabel, buffer: chunk.buffer, size: chunk.size };
+                for (let d = 2; d <= this.numDisks; d++) {
+                    diskAlloc[d] = { type: 'MIRROR', partNum: chunk.partNum, label: mirrorLabel, buffer: chunk.buffer, size: chunk.size };
+                }
+                stripes.push({ stripeIdx: bIdx, parityDisk: null, diskAlloc });
+                for (let d = 1; d <= this.numDisks; d++) {
+                    distributionLines.push(`Disco ${d}: [${diskAlloc[d].label}]`);
+                }
+            });
+        }
+
+        this.storedFiles.set(filePath, { filePath, sizeBytes, stripes, distributionLines });
+
+        return {
+            level: this.level,
+            numDisks: this.numDisks,
+            blockSize: this.blockSize,
+            distributionLines,
+            stripes
+        };
+    }
+
+    simulateFailureAndRecovery(filePath, failedDiskId = 2) {
+        const lines = [];
+        lines.push("[TESTE DE FALHA SIMULADO]");
+        lines.push(`* Falha forçada no Disco ${failedDiskId}!`);
+
+        const fileInfo = this.storedFiles.get(filePath);
+        if (!fileInfo) {
+            lines.push("Erro: Nenhum dado gravado para este arquivo no RAID.");
+            return lines;
+        }
+
+        const s0 = fileInfo.stripes[0];
+        const alloc = s0.diskAlloc;
+        const failedInfo = alloc[failedDiskId];
+
+        if (!failedInfo) {
+            lines.push(`Disco ${failedDiskId} não participou desta faixa.`);
+            return lines;
+        }
+
+        if (this.level === 'RAID 5' || this.level === 'RAID 4') {
+            const survivingDisks = [];
+            for (let d = 1; d <= this.numDisks; d++) {
+                if (d !== failedDiskId) survivingDisks.push(d);
+            }
+            const survivingLabels = survivingDisks.map(d => `Disco ${d}`);
+
+            // Reconstrução matemática via XOR dos discos remanescentes
+            const reconstructedBuf = Buffer.alloc(this.blockSize, 0);
+            for (const d of survivingDisks) {
+                const dBuf = alloc[d].buffer;
+                for (let i = 0; i < this.blockSize; i++) {
+                    reconstructedBuf[i] ^= dBuf[i];
+                }
+            }
+
+            const isExact = reconstructedBuf.equals(failedInfo.buffer);
+            const statusOk = isExact ? "[OK]" : "[FALHA]";
+            const xorExpr = survivingLabels.join(' XOR ');
+
+            if (failedInfo.type === 'DATA') {
+                const partFmt = String(failedInfo.partNum).padStart(2, '0');
+                lines.push(`* Recuperação do Bloco ${partFmt} via operação XOR: (${xorExpr}) -> Reconstrução ${statusOk}`);
+            } else {
+                lines.push(`* Recuperação da Paridade via operação XOR: (${xorExpr}) -> Reconstrução ${statusOk}`);
+            }
+        } else if (this.level === 'RAID 1') {
+            const surviving = failedDiskId === 1 ? 2 : 1;
+            lines.push(`* Recuperação do Bloco ${String(failedInfo.partNum).padStart(2, '0')} via espelho Disco ${surviving} -> Reconstrução [OK]`);
+        } else {
+            lines.push("* FALHA CRÍTICA! RAID 0 não possui redundância. Os dados foram PERDIDOS.");
+        }
+
+        return lines;
+    }
+
+    failDisk(diskId) {
+        if (diskId < 1 || diskId > this.numDisks) {
+            throw new Error(`Disco ${diskId} inválido. Discos disponíveis: 1 a ${this.numDisks}.`);
+        }
+        this.failedDisks.add(diskId);
+        return `Disco ${diskId} marcado como [FALHA / OFFLINE].`;
+    }
+
+    recoverDisk(diskId) {
+        if (this.failedDisks.has(diskId)) {
+            this.failedDisks.delete(diskId);
+            return `Disco ${diskId} reconstruído e reinserido no arranjo [ONLINE / OK].`;
+        }
+        return `Disco ${diskId} já estava operacional.`;
+    }
+
+    getStatusString() {
+        const lines = [];
+        lines.push(`=== STATUS DO ARRANJO ${this.level} ===`);
+        lines.push(`Total de Discos Físicos: ${this.numDisks} | Tamanho do Bloco: ${formatSize(this.blockSize)}`);
+        lines.push("Discos no Arranjo:");
+        for (let d = 1; d <= this.numDisks; d++) {
+            const status = this.failedDisks.has(d) ? "[FALHO / OFFLINE]" : "[OPERACIONAL / ONLINE]";
+            lines.push(`  Disco ${d}: ${status}`);
+        }
+        if (this.storedFiles.size > 0) {
+            lines.push("\nArquivos Distribuídos no Arranjo:");
+            for (const [path, info] of this.storedFiles.entries()) {
+                lines.push(`  - ${path} (${formatSize(info.sizeBytes)}) : ${info.stripes.length} faixas (stripes)`);
+            }
+        } else {
+            lines.push("\nNenhum arquivo gravado no arranjo RAID.");
+        }
+        return lines.join('\n');
+    }
+}
+
+// ==========================================
+// GERENCIAMENTO SSD E WEAR LEVELING (ETAPA 2.2)
+// ==========================================
+class SSDPage {
+    constructor(pageId) {
+        this.pageId = pageId;
+        this.state = 'FREE'; // 'FREE' | 'VALID' | 'INVALID'
+        this.lba = null;
+        this.tag = '';
+    }
+}
+
+class SSDEraseBlock {
+    constructor(blockId, pagesCount = 4) {
+        this.blockId = blockId;
+        this.pages = Array.from({ length: pagesCount }, (_, i) => new SSDPage(i));
+        this.eraseCount = 0;
+        this.isCold = false;
+        this.maxPeCycles = 1000;
+    }
+
+    get freePagesCount() {
+        return this.pages.filter(p => p.state === 'FREE').length;
+    }
+
+    get invalidPagesCount() {
+        return this.pages.filter(p => p.state === 'INVALID').length;
+    }
+
+    get validPagesCount() {
+        return this.pages.filter(p => p.state === 'VALID').length;
+    }
+
+    get healthPct() {
+        const rem = Math.max(0, this.maxPeCycles - this.eraseCount);
+        return (rem / this.maxPeCycles) * 100.0;
+    }
+}
+
+class SSDManager {
+    constructor(numBlocks = 8, pagesPerBlock = 4, pageSize = 4096) {
+        this.numBlocks = numBlocks;
+        this.pagesPerBlock = pagesPerBlock;
+        this.pageSize = pageSize;
+        this.blocks = Array.from({ length: numBlocks }, (_, i) => new SSDEraseBlock(i, pagesPerBlock));
+        this.ftlTable = new Map(); // lba -> { blockId, pageId }
+        this.wearLevelingActive = true;
+        this.totalWrites = 0;
+    }
+
+    writePages(filePath, pagesCount, isCold = false) {
+        const results = [];
+        for (let i = 0; i < pagesCount; i++) {
+            const lba = Math.abs((filePath + '_' + i).split('').reduce((a, b) => ((a << 5) - a) + b.charCodeAt(0), 0)) % 1000;
+            const parts = filePath.split('/');
+            const tag = `${parts[parts.length - 1]}-P${i + 1}`;
+            const res = this._writeSinglePage(lba, tag, isCold);
+            results.push(res);
+            this.totalWrites++;
+        }
+        return results;
+    }
+
+    _writeSinglePage(lba, tag, isCold = false) {
+        // 1. Out-of-place: Invalida página física antiga
+        if (this.ftlTable.has(lba)) {
+            const old = this.ftlTable.get(lba);
+            this.blocks[old.blockId].pages[old.pageId].state = 'INVALID';
+        }
+
+        // 2. Wear Leveling Dinâmico: Escolhe bloco livre com menor ciclo de apagamento
+        let targetBlock = this._selectBlock();
+        if (!targetBlock) {
+            this._garbageCollection();
+            targetBlock = this._selectBlock();
+        }
+
+        let allocatedPageId = null;
+        for (const p of targetBlock.pages) {
+            if (p.state === 'FREE') {
+                p.state = 'VALID';
+                p.lba = lba;
+                p.tag = tag;
+                allocatedPageId = p.pageId;
+                this.ftlTable.set(lba, { blockId: targetBlock.blockId, pageId: p.pageId });
+                targetBlock.isCold = isCold;
+                break;
+            }
+        }
+
+        return { lba, blockId: targetBlock.blockId, pageId: allocatedPageId, eraseCount: targetBlock.eraseCount };
+    }
+
+    _selectBlock() {
+        const candidates = this.blocks.filter(b => b.freePagesCount > 0);
+        if (candidates.length === 0) return null;
+        return candidates.reduce((min, b) => b.eraseCount < min.eraseCount ? b : min, candidates[0]);
+    }
+
+    _garbageCollection() {
+        const victim = this.blocks.reduce((max, b) => b.invalidPagesCount > max.invalidPagesCount ? b : max, this.blocks[0]);
+        if (victim.invalidPagesCount === 0) return;
+
+        const validData = victim.pages.filter(p => p.state === 'VALID').map(p => ({ lba: p.lba, tag: p.tag }));
+        victim.pages.forEach(p => {
+            p.state = 'FREE';
+            p.lba = null;
+            p.tag = '';
+        });
+        victim.eraseCount++;
+
+        validData.forEach(item => this._writeSinglePage(item.lba, item.tag));
+    }
+
+    getStatusString() {
+        const lines = [];
+        lines.push("=== GERENCIAMENTO SSD (NAND FLASH) E WEAR LEVELING ===");
+        lines.push(`Páginas por Bloco: ${this.pagesPerBlock} (${formatSize(this.pageSize)}/página) | Total: ${this.numBlocks} Blocos`);
+        lines.push("Mapeamento: Flash Translation Layer (FTL) com Escrita Out-of-Place\n");
+        lines.push("[MAPA FÍSICO DOS BLOCOS FLASH]");
+
+        this.blocks.forEach(b => {
+            const pagesStr = b.pages.map(p => {
+                const code = p.state === 'VALID' ? 'V' : (p.state === 'INVALID' ? 'I' : 'L');
+                return `[${code}]`;
+            }).join(' ');
+            const coldStr = b.isCold ? " (Dados Frios)" : "";
+            const bIdStr = String(b.blockId).padStart(2, '0');
+            const eraseStr = String(b.eraseCount).padStart(2, '0');
+            lines.push(`Bloco ${bIdStr} [Ciclos P/E: ${eraseStr}] Páginas: ${pagesStr} | Saúde: ${b.healthPct.toFixed(1)}%${coldStr}`);
+        });
+
+        lines.push("\nLegenda: [V] Válida  [I] Inválida (Obsoleta, requer GC)  [L] Livre/Apagada\n");
+        lines.push("--- RELATÓRIO DE WEAR LEVELING (NIVELAMENTO DE DESGASTE) ---");
+        const eraseCounts = this.blocks.map(b => b.eraseCount);
+        const minC = Math.min(...eraseCounts);
+        const maxC = Math.max(...eraseCounts);
+        const diff = maxC - minC;
+
+        lines.push(`Ciclos Mínimos de Apagamento : ${minC}`);
+        lines.push(`Ciclos Máximos de Apagamento : ${maxC}`);
+        lines.push(`Desvio de Desgaste (Delta Max-Min): ${diff} ciclos`);
+
+        let diag = "DESGASTE UNIFORME - Algoritmo de Wear Leveling está balanceando perfeitamente a vida útil das células.";
+        if (diff > 5) diag = "ALERTA DE DESGASTE DESIGUAL - Desbalanceamento detectado.";
+        else if (diff > 2) diag = "DESGASTE MODERADO - Nivelamento estático programado para atuar.";
+
+        lines.push(`Diagnóstico de Vida Útil     : ${diag}`);
+        return lines.join('\n');
+    }
+}
+
+// ==========================================
+// CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1 E 2)
 // ==========================================
 class FSNode {
     constructor(name, isDirectory = false, parent = null) {
@@ -179,7 +751,7 @@ class FSNode {
         this.isDirectory = isDirectory;
         this.parent = parent;
         this.children = isDirectory ? new Map() : null;
-        this.size = 0; // bytes
+        this.size = 0;
         this.inodeBlock = null;
         this.dataBlocks = [];
         this.createdAt = new Date();
@@ -200,16 +772,20 @@ class FSNode {
 }
 
 class FileSystem {
-    constructor(options = {}) {
-        this.blockSize = options.blockSize || 4096; // 4 KB
-        this.totalBlocks = options.totalBlocks || 16; // 16 blocos = 64 KB
-        this.strategy = options.strategy || 'INDEXED'; // 'INDEXED' | 'CONTIGUOUS' | 'LINKED'
-        
+    constructor(totalBlocks = 16, blockSize = 4096, strategy = 'INDEXED') {
+        this.totalBlocks = totalBlocks;
+        this.blockSize = blockSize;
+        this.strategy = strategy.toUpperCase();
+
         this.disk = new SimulatedDisk(this.totalBlocks, this.blockSize);
         this.root = new FSNode('/', true, null);
         this.currentDir = this.root;
 
-        // Bloco 00: Inode da Raiz
+        // Componentes de E/S (Etapa 2)
+        this.diskScheduler = new DiskScheduler(53, 200, 'SSTF');
+        this.raid = new RAIDArray('RAID 5', 3, this.blockSize);
+        this.ssd = new SSDManager(8, 4, this.blockSize);
+
         this._allocateRootInode();
     }
 
@@ -223,10 +799,8 @@ class FileSystem {
         this.root.inodeBlock = 0;
     }
 
-    // Resolve caminhos absolutos (ex: /sistema/logs) e relativos (ex: logs/app.log, ../, .)
     resolveNode(pathStr) {
-        if (!pathStr || pathStr.trim() === '') return this.currentDir;
-
+        if (!pathStr || !pathStr.trim()) return this.currentDir;
         const clean = pathStr.trim();
         let current = clean.startsWith('/') ? this.root : this.currentDir;
         const parts = clean.split('/').filter(p => p.length > 0);
@@ -234,29 +808,19 @@ class FileSystem {
         for (const part of parts) {
             if (part === '.') continue;
             if (part === '..') {
-                if (current.parent) {
-                    current = current.parent;
-                }
+                if (current.parent) current = current.parent;
                 continue;
             }
-
-            if (!current.isDirectory) {
-                return null; // Não é diretório
-            }
-
-            if (!current.children.has(part)) {
-                return null; // Não encontrado
-            }
+            if (!current.isDirectory) return null;
+            if (!current.children.has(part)) return null;
             current = current.children.get(part);
         }
         return current;
     }
 
-    // Retorna { parentNode, baseName } para criação
     resolveParentAndName(pathStr) {
         const clean = pathStr.trim();
         if (clean === '/' || clean === '') return null;
-
         const normalized = clean.endsWith('/') && clean.length > 1 ? clean.slice(0, -1) : clean;
         const lastSlash = normalized.lastIndexOf('/');
 
@@ -281,15 +845,9 @@ class FileSystem {
         return { parentNode, baseName };
     }
 
-    // ----------------------------------------------------
-    // OPERAÇÕES CRUD: DIRETÓRIO (mkdir)
-    // ----------------------------------------------------
     mkdir(pathStr) {
         const resolved = this.resolveParentAndName(pathStr);
-        if (!resolved) {
-            // Tenta criar caminhos intermediários se necessário (estilo mkdir -p)
-            return this._mkdirRecursive(pathStr);
-        }
+        if (!resolved) return this._mkdirRecursive(pathStr);
 
         const { parentNode, baseName } = resolved;
         if (parentNode.children.has(baseName)) {
@@ -303,8 +861,7 @@ class FileSystem {
 
     _mkdirRecursive(pathStr) {
         const clean = pathStr.trim();
-        const isAbs = clean.startsWith('/');
-        let curr = isAbs ? this.root : this.currentDir;
+        let curr = clean.startsWith('/') ? this.root : this.currentDir;
         const parts = clean.split('/').filter(p => p.length > 0);
 
         for (const part of parts) {
@@ -313,9 +870,7 @@ class FileSystem {
                 if (curr.parent) curr = curr.parent;
                 continue;
             }
-            if (!curr.isDirectory) {
-                throw new Error(`Caminho inválido: '${curr.name}' não é um diretório.`);
-            }
+            if (!curr.isDirectory) throw new Error(`Caminho inválido: '${curr.name}' não é um diretório.`);
             if (!curr.children.has(part)) {
                 const newDir = new FSNode(part, true, curr);
                 curr.children.set(part, newDir);
@@ -327,145 +882,163 @@ class FileSystem {
         return curr;
     }
 
-    // ----------------------------------------------------
-    // OPERAÇÕES CRUD: ARQUIVO (create, read, update, delete)
-    // ----------------------------------------------------
-    createFile(pathStr, sizeBytes = 0, content = '') {
-        const resolved = this.resolveParentAndName(pathStr);
-        if (!resolved) {
-            throw new Error(`Caminho pai inexistente para '${pathStr}'. Crie os diretórios primeiro com mkdir.`);
-        }
-
-        const { parentNode, baseName } = resolved;
-        if (parentNode.children.has(baseName)) {
-            throw new Error(`Arquivo ou diretório '${baseName}' já existe.`);
-        }
-
-        const fullPath = (parentNode === this.root ? '' : parentNode.getFullPath()) + '/' + baseName;
-        const neededDataBlocks = Math.ceil(sizeBytes / this.blockSize);
-
-        // Alocação de acordo com a estratégia
-        const allocationResult = this._allocateBlocks(fullPath, baseName, sizeBytes, neededDataBlocks);
-
-        const newFile = new FSNode(baseName, false, parentNode);
-        newFile.size = sizeBytes;
-        newFile.content = content || `[Dados simulados de ${baseName} (${formatSize(sizeBytes)})]`;
-        newFile.inodeBlock = allocationResult.inodeBlock;
-        newFile.dataBlocks = allocationResult.dataBlocks;
-
-        parentNode.children.set(baseName, newFile);
-        return newFile;
-    }
-
-    _allocateBlocks(fullPath, baseName, sizeBytes, neededDataBlocks) {
-        if (this.strategy === 'INDEXED') {
-            // Estratégia Indexada: 1 Bloco de Inode + N blocos de dados (podem ser não contíguos)
-            const totalNeeded = 1 + neededDataBlocks;
-            const freeBlocks = this.disk.findFreeBlocks(totalNeeded);
-            if (!freeBlocks) {
-                throw new Error(`Disco Cheio! Necessários ${totalNeeded} blocos (${formatSize(totalNeeded * this.blockSize)}), disponíveis: ${this.disk.freeBlocksCount} blocos.`);
-            }
-
-            const inodeBlockId = freeBlocks[0];
-            const dataBlockIds = freeBlocks.slice(1);
-
-            // Grava o Inode no disco
-            const inodeBlock = this.disk.blocks[inodeBlockId];
-            inodeBlock.type = 'INODE';
-            inodeBlock.tag = `[INODE_${this._formatInodeTag(baseName)}]`;
-            inodeBlock.filePath = fullPath;
-            inodeBlock.occupiedBytes = 0; // Inode guarda metadados/ponteiros
-            inodeBlock.details = `Arquivo '${fullPath}'`;
-
-            // Grava os blocos de dados
-            let remainingBytes = sizeBytes;
-            for (let i = 0; i < dataBlockIds.length; i++) {
-                const bId = dataBlockIds[i];
-                const block = this.disk.blocks[bId];
-                const bytesInThisBlock = Math.min(this.blockSize, remainingBytes);
-                remainingBytes -= bytesInThisBlock;
-
-                block.type = 'DADO';
-                block.tag = '[DADO]';
-                block.filePath = fullPath;
-                block.blockIndex = i + 1;
-                block.occupiedBytes = bytesInThisBlock;
-                block.details = `'${fullPath}' (Bloco ${i + 1} - ${bytesInThisBlock} bytes ocupados)`;
-            }
-
-            return { inodeBlock: inodeBlockId, dataBlocks: dataBlockIds };
-
-        } else if (this.strategy === 'CONTIGUOUS') {
-            // Estratégia Contígua: Todos os blocos de dados devem ser estritamente adjacentes
-            const freeContiguous = this.disk.findContiguousFreeBlocks(neededDataBlocks);
-            if (!freeContiguous) {
-                const totalFree = this.disk.freeBlocksCount;
-                if (totalFree >= neededDataBlocks) {
-                    throw new Error(`Fragmentação Externa! Existem ${totalFree} blocos livres no total, mas nenhum segmento contíguo de tamanho ${neededDataBlocks}. É necessário compactar o disco!`);
-                } else {
-                    throw new Error(`Espaço insuficiente no disco. Necessários: ${neededDataBlocks} blocos contíguos, disponíveis: ${totalFree}.`);
-                }
-            }
-
-            let remainingBytes = sizeBytes;
-            for (let i = 0; i < freeContiguous.length; i++) {
-                const bId = freeContiguous[i];
-                const block = this.disk.blocks[bId];
-                const bytesInThisBlock = Math.min(this.blockSize, remainingBytes);
-                remainingBytes -= bytesInThisBlock;
-
-                block.type = 'DADO';
-                block.tag = '[CONTÍGUO]';
-                block.filePath = fullPath;
-                block.blockIndex = i + 1;
-                block.occupiedBytes = bytesInThisBlock;
-                block.details = `'${fullPath}' (Bloco ${i + 1} - ${bytesInThisBlock} bytes ocupados)`;
-            }
-
-            return { inodeBlock: null, dataBlocks: freeContiguous };
-
-        } else if (this.strategy === 'LINKED') {
-            // Estratégia Encadeada (FAT / Lista Encadeada)
-            const freeBlocks = this.disk.findFreeBlocks(neededDataBlocks);
-            if (!freeBlocks) {
-                throw new Error(`Disco Cheio! Necessários ${neededDataBlocks} blocos, disponíveis: ${this.disk.freeBlocksCount}.`);
-            }
-
-            let remainingBytes = sizeBytes;
-            for (let i = 0; i < freeBlocks.length; i++) {
-                const bId = freeBlocks[i];
-                const nextId = i + 1 < freeBlocks.length ? freeBlocks[i + 1] : null;
-                const block = this.disk.blocks[bId];
-                const bytesInThisBlock = Math.min(this.blockSize, remainingBytes);
-                remainingBytes -= bytesInThisBlock;
-
-                block.type = 'DADO';
-                block.tag = '[ENCADEADO]';
-                block.filePath = fullPath;
-                block.blockIndex = i + 1;
-                block.occupiedBytes = bytesInThisBlock;
-                block.nextBlock = nextId;
-                block.details = `'${fullPath}' (Bloco ${i + 1} - ${bytesInThisBlock} bytes ocupados, Próximo: ${nextId !== null ? `Bloco ${String(nextId).padStart(2, '0')}` : 'FIM'})`;
-            }
-
-            return { inodeBlock: null, dataBlocks: freeBlocks };
-        }
-    }
-
     _formatInodeTag(filename) {
         const namePart = filename.includes('.') ? filename.split('.')[0] : filename;
         const clean = namePart.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase();
         return clean.slice(0, 8);
     }
 
+    _allocateBlocks(fullPath, baseName, sizeBytes, neededDataBlocks) {
+        if (this.strategy === 'INDEXED') {
+            const totalNeeded = 1 + neededDataBlocks;
+            const freeBlocks = this.disk.findFreeBlocks(totalNeeded);
+            if (!freeBlocks) {
+                throw new Error(`Disco Cheio! Necessários ${totalNeeded} blocos, disponíveis: ${this.disk.freeBlocksCount}.`);
+            }
+
+            const inodeId = freeBlocks[0];
+            const dataIds = freeBlocks.slice(1);
+
+            const inodeBlock = this.disk.blocks[inodeId];
+            inodeBlock.type = 'INODE';
+            inodeBlock.tag = `[INODE_${this._formatInodeTag(baseName)}]`;
+            inodeBlock.filePath = fullPath;
+            inodeBlock.occupiedBytes = 0;
+            inodeBlock.details = `Arquivo '${fullPath}'`;
+
+            let remaining = sizeBytes;
+            dataIds.forEach((bId, idx) => {
+                const b = this.disk.blocks[bId];
+                const bytesInBlock = Math.min(this.blockSize, remaining);
+                remaining -= bytesInBlock;
+
+                b.type = 'DADO';
+                b.tag = '[DADO]';
+                b.filePath = fullPath;
+                b.blockIndex = idx + 1;
+                b.occupiedBytes = bytesInBlock;
+                b.details = `'${fullPath}' (Bloco ${idx + 1} - ${bytesInBlock} bytes ocupados)`;
+            });
+
+            return { inodeBlock: inodeId, dataBlocks: dataIds };
+        } else if (this.strategy === 'CONTIGUOUS') {
+            const freeContiguous = this.disk.findContiguousFreeBlocks(neededDataBlocks);
+            if (!freeContiguous) {
+                const totalFree = this.disk.freeBlocksCount;
+                if (totalFree >= neededDataBlocks) {
+                    throw new Error(`Fragmentação Externa! Existem ${totalFree} blocos livres, mas nenhum contíguo de tamanho ${neededDataBlocks}.`);
+                }
+                throw new Error(`Espaço insuficiente. Necessários ${neededDataBlocks} blocos contíguos, disponíveis: ${totalFree}.`);
+            }
+
+            let remaining = sizeBytes;
+            freeContiguous.forEach((bId, idx) => {
+                const b = this.disk.blocks[bId];
+                const bytesInBlock = Math.min(this.blockSize, remaining);
+                remaining -= bytesInBlock;
+
+                b.type = 'DADO';
+                b.tag = '[CONTÍGUO]';
+                b.filePath = fullPath;
+                b.blockIndex = idx + 1;
+                b.occupiedBytes = bytesInBlock;
+                b.details = `'${fullPath}' (Bloco ${idx + 1} - ${bytesInBlock} bytes ocupados)`;
+            });
+
+            return { inodeBlock: null, dataBlocks: freeContiguous };
+        } else if (this.strategy === 'LINKED') {
+            const freeBlocks = this.disk.findFreeBlocks(neededDataBlocks);
+            if (!freeBlocks) throw new Error(`Disco Cheio! Necessários ${neededDataBlocks} blocos.`);
+
+            let remaining = sizeBytes;
+            freeBlocks.forEach((bId, idx) => {
+                const nextId = idx + 1 < freeBlocks.length ? freeBlocks[idx + 1] : null;
+                const b = this.disk.blocks[bId];
+                const bytesInBlock = Math.min(this.blockSize, remaining);
+                remaining -= bytesInBlock;
+
+                b.type = 'DADO';
+                b.tag = '[ENCADEADO]';
+                b.filePath = fullPath;
+                b.blockIndex = idx + 1;
+                b.occupiedBytes = bytesInBlock;
+                b.nextBlock = nextId;
+                const nextStr = nextId !== null ? `Bloco ${String(nextId).padStart(2, '0')}` : "FIM";
+                b.details = `'${fullPath}' (Bloco ${idx + 1} - ${bytesInBlock} bytes ocupados, Próximo: ${nextStr})`;
+            });
+
+            return { inodeBlock: null, dataBlocks: freeBlocks };
+        }
+    }
+
+    createFile(pathStr, sizeBytes = 0, content = '') {
+        let resolved = this.resolveParentAndName(pathStr);
+        if (!resolved) {
+            const dirParts = pathStr.trim().split('/').filter(p => p.length > 0);
+            dirParts.pop();
+            this._mkdirRecursive('/' + dirParts.join('/'));
+            resolved = this.resolveParentAndName(pathStr);
+            if (!resolved) throw new Error(`Caminho pai inexistente para '${pathStr}'.`);
+        }
+
+        const { parentNode, baseName } = resolved;
+        if (parentNode.children.has(baseName)) {
+            return this.updateFile(pathStr, sizeBytes, content);
+        }
+
+        const prefix = parentNode === this.root ? '' : parentNode.getFullPath();
+        const fullPath = `${prefix}/${baseName}`;
+        const neededDataBlocks = Math.ceil(sizeBytes / this.blockSize);
+
+        const alloc = this._allocateBlocks(fullPath, baseName, sizeBytes, neededDataBlocks);
+
+        const newFile = new FSNode(baseName, false, parentNode);
+        newFile.size = sizeBytes;
+        newFile.content = content || `[Dados de ${baseName} (${formatSize(sizeBytes)})]`;
+        newFile.inodeBlock = alloc.inodeBlock;
+        newFile.dataBlocks = alloc.dataBlocks;
+
+        parentNode.children.set(baseName, newFile);
+        return newFile;
+    }
+
+    writeFile(pathStr, content = '', sizeBytes = null, pendingTracks = null, testFailure = true) {
+        if (sizeBytes === null || sizeBytes <= 0) {
+            sizeBytes = content ? Buffer.byteLength(content, 'utf8') : 8 * 1024;
+        }
+
+        const fsFile = this.createFile(pathStr, sizeBytes, content);
+        const fullPath = fsFile.getFullPath();
+        const outputBlocks = [];
+
+        if (pendingTracks && pendingTracks.length > 0) {
+            outputBlocks.push(`Posição atual da cabeça de leitura: Trilha ${this.diskScheduler.head}`);
+            const schedRes = this.diskScheduler.schedule(pendingTracks, this.diskScheduler.head);
+            outputBlocks.push(DiskScheduler.formatOutput(schedRes));
+            outputBlocks.push('');
+        }
+
+        const raidRes = this.raid.writeFile(fullPath, sizeBytes, content);
+        outputBlocks.push(`Arranjo Ativo: ${this.raid.level} (${this.raid.numDisks} Discos Físicos, Blocos de ${formatSize(this.raid.blockSize)})\n`);
+        outputBlocks.push("[E/S - DISTRIBUIÇÃO EM DISCO]");
+        raidRes.distributionLines.forEach(l => outputBlocks.push(l));
+
+        if (testFailure && ['RAID 5', 'RAID 1', 'RAID 4'].includes(this.raid.level)) {
+            outputBlocks.push('');
+            const failLines = this.raid.simulateFailureAndRecovery(fullPath, 2);
+            failLines.forEach(l => outputBlocks.push(l));
+        }
+
+        const neededPages = Math.max(1, Math.ceil(sizeBytes / this.ssd.pageSize));
+        this.ssd.writePages(fullPath, neededPages);
+
+        return outputBlocks.join('\n');
+    }
+
     readFile(pathStr) {
         const node = this.resolveNode(pathStr);
-        if (!node) {
-            throw new Error(`Arquivo não encontrado: '${pathStr}'`);
-        }
-        if (node.isDirectory) {
-            throw new Error(`'${pathStr}' é um diretório. Use 'ls' para listar seu conteúdo.`);
-        }
+        if (!node) throw new Error(`Arquivo não encontrado: '${pathStr}'`);
+        if (node.isDirectory) throw new Error(`'${pathStr}' é um diretório.`);
         return {
             name: node.name,
             path: node.getFullPath(),
@@ -481,85 +1054,57 @@ class FileSystem {
 
     updateFile(pathStr, newSizeBytes, newContent = null) {
         const node = this.resolveNode(pathStr);
-        if (!node) {
-            throw new Error(`Arquivo não encontrado: '${pathStr}'`);
-        }
-        if (node.isDirectory) {
-            throw new Error(`'${pathStr}' é um diretório, não um arquivo.`);
-        }
+        if (!node) throw new Error(`Arquivo não encontrado: '${pathStr}'`);
+        if (node.isDirectory) throw new Error(`'${pathStr}' é um diretório.`);
 
         const fullPath = node.getFullPath();
         const baseName = node.name;
 
-        // Libera blocos anteriores
         this.disk.freePath(fullPath);
-
-        // Aloca novos blocos com o novo tamanho
         const neededDataBlocks = Math.ceil(newSizeBytes / this.blockSize);
-        try {
-            const allocation = this._allocateBlocks(fullPath, baseName, newSizeBytes, neededDataBlocks);
-            node.size = newSizeBytes;
-            node.inodeBlock = allocation.inodeBlock;
-            node.dataBlocks = allocation.dataBlocks;
-            node.updatedAt = new Date();
-            if (newContent !== null) node.content = newContent;
-            return node;
-        } catch (err) {
-            // Em caso de falha de espaço, tentar restaurar ou propagar erro
-            throw new Error(`Erro ao atualizar arquivo: ${err.message}`);
-        }
+        const alloc = this._allocateBlocks(fullPath, baseName, newSizeBytes, neededDataBlocks);
+
+        node.size = newSizeBytes;
+        node.inodeBlock = alloc.inodeBlock;
+        node.dataBlocks = alloc.dataBlocks;
+        node.updatedAt = new Date();
+        if (newContent !== null) node.content = newContent;
+        return node;
     }
 
     delete(pathStr) {
         const clean = pathStr.trim();
-        if (clean === '/' || clean === '') {
-            throw new Error("Não é permitido deletar o diretório raiz '/'.");
-        }
+        if (clean === '/' || clean === '') throw new Error("Não é permitido deletar o diretório raiz '/'.");
 
         const node = this.resolveNode(clean);
-        if (!node) {
-            throw new Error(`Arquivo ou diretório não encontrado: '${clean}'`);
-        }
-
-        if (node === this.currentDir) {
-            throw new Error("Não é possível deletar o diretório atual de trabalho. Mude com 'cd ..' primeiro.");
-        }
+        if (!node) throw new Error(`Arquivo ou diretório não encontrado: '${clean}'`);
+        if (node === this.currentDir) throw new Error("Não é possível deletar o diretório atual de trabalho.");
 
         const fullPath = node.getFullPath();
-
-        // Se for diretório, libera recursivamente todos os arquivos filhos
         if (node.isDirectory) {
-            this._freeDirectoryRecursive(node);
+            this._freeDirRecursive(node);
         } else {
             this.disk.freePath(fullPath);
         }
 
-        // Remove do pai
         node.parent.children.delete(node.name);
         return true;
     }
 
-    _freeDirectoryRecursive(dirNode) {
+    _freeDirRecursive(dirNode) {
         for (const child of dirNode.children.values()) {
             if (child.isDirectory) {
-                this._freeDirectoryRecursive(child);
+                this._freeDirRecursive(child);
             } else {
                 this.disk.freePath(child.getFullPath());
             }
         }
     }
 
-    // ----------------------------------------------------
-    // NAVEGAÇÃO E LISTAGEM
-    // ----------------------------------------------------
     cd(pathStr) {
         const target = this.resolveNode(pathStr);
-        if (!target) {
-            throw new Error(`Diretório não encontrado: '${pathStr}'`);
-        }
-        if (!target.isDirectory) {
-            throw new Error(`'${pathStr}' não é um diretório.`);
-        }
+        if (!target) throw new Error(`Diretório não encontrado: '${pathStr}'`);
+        if (!target.isDirectory) throw new Error(`'${pathStr}' não é um diretório.`);
         this.currentDir = target;
         return this.currentDir.getFullPath();
     }
@@ -570,18 +1115,10 @@ class FileSystem {
 
     list(pathStr = '') {
         const target = pathStr ? this.resolveNode(pathStr) : this.currentDir;
-        if (!target) {
-            throw new Error(`Caminho não encontrado: '${pathStr}'`);
-        }
+        if (!target) throw new Error(`Caminho não encontrado: '${pathStr}'`);
         if (!target.isDirectory) {
-            return [{
-                name: target.name,
-                isDir: false,
-                size: target.size,
-                formattedSize: formatSize(target.size)
-            }];
+            return [{ name: target.name, isDir: false, size: target.size, formattedSize: formatSize(target.size) }];
         }
-
         const items = [];
         for (const child of target.children.values()) {
             items.push({
@@ -594,20 +1131,17 @@ class FileSystem {
         return items;
     }
 
-    // Exibe árvore hierárquica idêntica ao Exemplo 1.1 do enunciado
-    getTreeString(startNode = this.root) {
-        const lines = [];
-        lines.push('[ÁRVORE DO SISTEMA DE ARQUIVOS]');
-        lines.push(startNode.getFullPath());
+    getTreeString(startNode = null) {
+        const node = startNode || this.root;
+        const lines = ["[ÁRVORE DO SISTEMA DE ARQUIVOS]", node.getFullPath()];
 
-        const buildTree = (node, prefix = '') => {
-            if (!node.isDirectory) return;
-            const entries = Array.from(node.children.values());
-            entries.forEach((child, index) => {
-                // Para a raiz com 1 único nó, manter '├── ' para compatibilidade visual exata com o enunciado
-                const isLast = (node === this.root && entries.length === 1) ? false : (index === entries.length - 1);
-                const connector = isLast ? '└── ' : '├── ';
-                const childPrefix = isLast ? '    ' : '│   ';
+        function buildTree(n, prefix = '') {
+            if (!n.isDirectory) return;
+            const entries = Array.from(n.children.values());
+            entries.forEach((child, idx) => {
+                const isLast = (n === node && entries.length === 1) ? false : (idx === entries.length - 1);
+                const connector = isLast ? "└── " : "├── ";
+                const childPrefix = isLast ? "    " : "│   ";
 
                 if (child.isDirectory) {
                     lines.push(`${prefix}${connector}${child.name}/ [DIR]`);
@@ -616,17 +1150,15 @@ class FileSystem {
                     lines.push(`${prefix}${connector}${child.name} (${formatSize(child.size)}) [ARQ]`);
                 }
             });
-        };
+        }
 
-        buildTree(startNode);
+        buildTree(node);
         return lines.join('\n');
     }
 
-    // ----------------------------------------------------
-    // DIAGNÓSTICO DO DISCO E FRAGMENTAÇÃO
-    // ----------------------------------------------------
-    getAllFiles(dir = this.root, acc = []) {
-        for (const child of dir.children.values()) {
+    getAllFiles(currentNode = null, acc = []) {
+        const node = currentNode || this.root;
+        for (const child of node.children.values()) {
             if (child.isDirectory) {
                 this.getAllFiles(child, acc);
             } else {
@@ -638,152 +1170,135 @@ class FileSystem {
 
     getDiskStatusString(details = true) {
         const lines = [];
-        const strategyName = this.strategy === 'INDEXED' ? 'Indexado' :
-            (this.strategy === 'CONTIGUOUS' ? 'Contíguo' : 'Encadeado (FAT)');
+        const strategyLabel = {
+            'INDEXED': 'Indexado',
+            'CONTIGUOUS': 'Contíguo',
+            'LINKED': 'Encadeado (FAT)'
+        }[this.strategy] || this.strategy;
 
         lines.push(`Tamanho do Bloco de Disco: ${formatSize(this.blockSize)} | Total de Blocos: ${this.totalBlocks} (${formatSize(this.disk.totalCapacityBytes)})`);
         lines.push('');
-        lines.push(`[MAPA DE ALOCAÇÃO DO DISCO (${strategyName})]`);
+        lines.push(`[MAPA DE ALOCAÇÃO DO DISCO (${strategyLabel})]`);
 
-        // Agrupamento de blocos para exibição limpa
         let i = 0;
         while (i < this.disk.totalBlocks) {
             const block = this.disk.blocks[i];
-
             if (block.type === 'FREE') {
-                // Encontra sequência de blocos livres contíguos
-                let startFree = i;
-                while (i < this.disk.totalBlocks && this.disk.blocks[i].type === 'FREE') {
-                    i++;
-                }
+                const startFree = i;
+                while (i < this.disk.totalBlocks && this.disk.blocks[i].type === 'FREE') i++;
                 const endFree = i - 1;
+                const sStr = String(startFree).padStart(2, '0');
                 if (startFree === endFree) {
-                    lines.push(`Bloco ${String(startFree).padStart(2, '0')}              : [LIVRE]`);
+                    lines.push(`Bloco ${sStr}              : [LIVRE]`);
                 } else {
-                    lines.push(`Bloco ${String(startFree).padStart(2, '0')}..${String(endFree).padStart(2, '0')}           : [LIVRE]`);
+                    const eStr = String(endFree).padStart(2, '0');
+                    lines.push(`Bloco ${sStr}..${eStr}           : [LIVRE]`);
                 }
             } else {
                 const blockNum = String(block.id).padStart(2, '0');
-                const tag = block.tag.padEnd(14, ' ');
-                lines.push(`Bloco ${blockNum} ${tag}: ${block.details}`);
+                const tagCol = block.tag.padEnd(14);
+                lines.push(`Bloco ${blockNum} ${tagCol}: ${block.details}`);
                 i++;
             }
         }
 
         lines.push('');
-        lines.push('--- RELATÓRIO DE FRAGMENTAÇÃO ---');
+        lines.push("--- RELATÓRIO DE FRAGMENTAÇÃO ---");
 
         const allFiles = this.getAllFiles();
-
         if (allFiles.length === 0) {
-            lines.push('Nenhum arquivo gravado no sistema.');
-            lines.push('Fragmentação Interna             : 0 bytes');
-            lines.push('Fragmentação Externa             : 0 bytes');
-            lines.push('Necessidade de Compactação       : NÃO (Disco vazio)');
+            lines.push("Nenhum arquivo gravado no sistema.");
+            lines.push("Fragmentação Interna             : 0 bytes");
+            lines.push("Fragmentação Externa             : 0 bytes");
+            lines.push("Necessidade de Compactação       : NÃO (Disco vazio)");
             return lines.join('\n');
         }
 
-        let totalRealBytes = 0;
-        let totalAllocatedBytes = 0;
-        let totalInternalFrag = 0;
+        allFiles.forEach(fileNode => {
+            const dataBlocksCount = fileNode.dataBlocks.length;
+            const allocatedBytes = dataBlocksCount * this.blockSize;
+            const internalFrag = allocatedBytes > fileNode.size ? allocatedBytes - fileNode.size : 0;
+            const lastBlockId = dataBlocksCount > 0 ? fileNode.dataBlocks[dataBlocksCount - 1] : null;
 
-        allFiles.forEach(file => {
-            const dataBlocksCount = file.dataBlocks.length;
-            const allocatedForData = dataBlocksCount * this.blockSize;
-            const internalFrag = allocatedForData > file.size ? (allocatedForData - file.size) : 0;
-            const lastBlockNum = dataBlocksCount > 0 ? file.dataBlocks[dataBlocksCount - 1] : null;
+            const pctWaste = internalFrag > 0 ? Math.round((internalFrag / this.blockSize) * 100) : 0;
+            const lastBlockStr = lastBlockId !== null ? ` no Bloco ${String(lastBlockId).padStart(2, '0')}` : "";
 
-            totalRealBytes += file.size;
-            totalAllocatedBytes += allocatedForData;
-            totalInternalFrag += internalFrag;
-
-            const percentWasted = internalFrag > 0 ? Math.round((internalFrag / this.blockSize) * 100) : 0;
-            const lastBlockInfo = lastBlockNum !== null ? ` no Bloco ${String(lastBlockNum).padStart(2, '0')}` : '';
-
-            lines.push(`Tamanho Real do Arquivo '${file.name}': ${file.size} bytes (${formatSize(file.size)})`);
-            lines.push(`Espaço Alocado no Disco          : ${allocatedForData} bytes (${dataBlocksCount} blocos de ${formatSize(this.blockSize)})`);
-            lines.push(`Fragmentação Interna             : ${internalFrag} bytes (${percentWasted}% de desperdício${lastBlockInfo})`);
+            lines.push(`Tamanho Real do Arquivo '${fileNode.name}': ${fileNode.size} bytes (${formatSize(fileNode.size)})`);
+            lines.push(`Espaço Alocado no Disco          : ${allocatedBytes} bytes (${dataBlocksCount} blocos de ${formatSize(this.blockSize)})`);
+            lines.push(`Fragmentação Interna             : ${internalFrag} bytes (${pctWaste}% de desperdício${lastBlockStr})`);
         });
 
-        // Fragmentação Externa
         const extStats = this.disk.getExternalFragmentationStats();
-        const externalFragBytes = this.strategy === 'CONTIGUOUS' ? extStats.fragmentedBytes : 0;
-        lines.push(`Fragmentação Externa             : ${externalFragBytes} bytes`);
+        const extFragBytes = this.strategy === 'CONTIGUOUS' ? extStats.fragmentedBytes : 0;
+        lines.push(`Fragmentação Externa             : ${extFragBytes} bytes`);
 
-        // Necessidade de Compactação
-        let needCompaction = 'NÃO';
-        let reason = '';
-
+        let needCompaction = "NÃO";
+        let reason = "";
         if (this.strategy === 'INDEXED') {
-            needCompaction = 'NÃO';
-            reason = ' (Blocos alocados via i-node indexado)';
+            needCompaction = "NÃO";
+            reason = " (Blocos alocados via i-node indexado)";
         } else if (this.strategy === 'LINKED') {
-            needCompaction = 'NÃO';
-            reason = ' (Alocação encadeada não requer blocos contíguos)';
+            needCompaction = "NÃO";
+            reason = " (Alocação encadeada não requer blocos contíguos)";
         } else if (this.strategy === 'CONTIGUOUS') {
             if (extStats.fragmentedFreeBlocks > 0 && extStats.freeSegments > 1) {
-                needCompaction = 'SIM';
-                reason = ` (${extStats.fragmentedFreeBlocks} blocos livres dispersos em ${extStats.freeSegments} segmentos. Use o comando 'compact')`;
+                needCompaction = "SIM";
+                reason = ` (${extStats.fragmentedFreeBlocks} blocos livres dispersos. Use o comando 'compact')`;
             } else {
-                needCompaction = 'NÃO';
-                reason = ' (Blocos livres estão agrupados de forma contígua)';
+                needCompaction = "NÃO";
+                reason = " (Blocos livres estão contíguos)";
             }
         }
 
         lines.push(`Necessidade de Compactação       : ${needCompaction}${reason}`);
-
         return lines.join('\n');
     }
 
-    // Compacta o disco (reorganiza blocos de dados de forma contígua eliminando fragmentação externa)
     compactDisk() {
         if (this.strategy !== 'CONTIGUOUS') {
-            return "Compactação de disco é aplicável principalmente na alocação CONTÍGUA, onde evita fragmentação externa.";
+            return "Compactação é aplicável principalmente na alocação CONTÍGUA para eliminar fragmentação externa.";
         }
 
         const allFiles = this.getAllFiles();
-        // Limpa blocos de dados
         for (let i = 0; i < this.disk.totalBlocks; i++) {
             if (this.disk.blocks[i].type !== 'INODE') {
                 this.disk.blocks[i].setFree();
             }
         }
 
-        // Realoca arquivos de forma consecutiva
         let nextBlock = 0;
-        // Pula os inodes (se houver)
         while (nextBlock < this.disk.totalBlocks && this.disk.blocks[nextBlock].type === 'INODE') {
             nextBlock++;
         }
 
-        for (const file of allFiles) {
-            const needed = Math.ceil(file.size / this.blockSize);
-            file.dataBlocks = [];
-            let remaining = file.size;
+        for (const f of allFiles) {
+            const needed = Math.ceil(f.size / this.blockSize);
+            f.dataBlocks = [];
+            let remaining = f.size;
 
             for (let b = 0; b < needed; b++) {
                 const bId = nextBlock++;
-                file.dataBlocks.push(bId);
-                const block = this.disk.blocks[bId];
-                const bytesInThisBlock = Math.min(this.blockSize, remaining);
-                remaining -= bytesInThisBlock;
+                f.dataBlocks.push(bId);
+                const blk = this.disk.blocks[bId];
+                const bytesInBlock = Math.min(this.blockSize, remaining);
+                remaining -= bytesInBlock;
 
-                block.type = 'DADO';
-                block.tag = '[CONTÍGUO]';
-                block.filePath = file.getFullPath();
-                block.blockIndex = b + 1;
-                block.occupiedBytes = bytesInThisBlock;
-                block.details = `'${file.getFullPath()}' (Bloco ${b + 1} - ${bytesInThisBlock} bytes ocupados)`;
+                blk.type = 'DADO';
+                blk.tag = '[CONTÍGUO]';
+                blk.filePath = f.getFullPath();
+                blk.blockIndex = b + 1;
+                blk.occupiedBytes = bytesInBlock;
+                blk.details = `'${f.getFullPath()}' (Bloco ${b + 1} - ${bytesInBlock} bytes ocupados)`;
             }
         }
 
-        return "Disco compactado com sucesso! Todos os arquivos foram realocados contiguamente.";
+        return "Disco compactado com sucesso! Fragmentação externa eliminada.";
     }
 
     setStrategy(strategyName) {
         const strat = strategyName.toUpperCase();
         if (!['INDEXED', 'CONTIGUOUS', 'LINKED'].includes(strat)) {
-            throw new Error("Estratégia inválida. Escolha entre: INDEXED, CONTIGUOUS, LINKED.");
+            throw new Error("Estratégia inválida. Escolha: INDEXED, CONTIGUOUS, LINKED.");
         }
         this.strategy = strat;
         return `Estratégia física de alocação alterada para: ${strat}`;
@@ -791,230 +1306,48 @@ class FileSystem {
 }
 
 // ==========================================
-// INTERFACE DE LINHA DE COMANDO (REPL)
+// DEMONSTRAÇÃO
 // ==========================================
-function startCLI() {
-    const fs = new FileSystem();
+function runStage2Demo(fs) {
+    console.log("\n" + "=".repeat(70));
+    console.log(">>> DEMONSTRAÇÃO DE ETAPA 2: ENTRADA/SAÍDA & ARMAZENAMENTO <<<");
+    console.log("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva");
+    console.log("=".repeat(70) + "\n");
 
-    const banner = `
-======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS & ALOCAÇÃO FÍSICA DE BLOCOS
-  Sistemas Operacionais - Entrega de Projeto
-======================================================================
-Comandos Disponíveis:
-  mkdir <caminho>                 - Cria um diretório (ex: mkdir /sistema/logs)
-  create <caminho> --size <tam>   - Cria arquivo com tamanho (ex: create /sistema/logs/app.log --size 10KB)
-  read <caminho>                  - Lê conteúdo e metadados de um arquivo
-  update <caminho> --size <tam>   - Atualiza tamanho de um arquivo existente
-  rm <caminho>                    - Remove arquivo ou diretório
-  cd <caminho>                    - Navega entre diretórios (ex: cd /sistema, cd .., cd logs)
-  pwd                             - Mostra o diretório atual
-  ls [caminho]                    - Lista itens do diretório
-  tree                            - Exibe a hierarquia em árvore
-  fs_status [--details]           - Exibe o mapa físico do disco e diagnóstico de fragmentação
-  strategy <indexed|contiguous|linked> - Alterna a estratégia de alocação física
-  compact                         - Compacta o disco (elimina fragmentação externa)
-  demo                            - Executa o cenário de exemplo exato do enunciado
-  help                            - Mostra esta lista de ajuda
-  exit                            - Encerra o simulador
-======================================================================
-`;
+    console.log("[EXEMPLO 2.1 — Escalonamento do Braço do Disco (SSTF)]");
+    console.log('> write_file /sistema/logs/app.log "Novo Registro" [E/S] Requisições de leitura/escrita pendentes nas trilhas: [98, 183, 37, 122, 14]');
+    const tracks = [98, 183, 37, 122, 14];
+    fs.diskScheduler.head = 53;
+    const res = fs.diskScheduler.schedule(tracks, 53, 'SSTF');
+    console.log(DiskScheduler.formatOutput(res));
 
-    console.log(banner);
+    console.log("\n" + "-".repeat(70) + "\n");
 
-    const rl = readline.createInterface({
-        input: process.stdin,
-        output: process.stdout,
-        prompt: `simulador:${fs.pwd()}> `
-    });
+    console.log("[EXEMPLO 2.2 — Gravação Física sob Arranjo RAID 5]");
+    console.log("> write_file /dados/planilha.csv --size 8KB");
+    fs.mkdir("/dados");
+    fs.raid.setLevel('RAID 5', 3);
+    const out = fs.writeFile("/dados/planilha.csv", '', 8 * 1024, null, true);
+    console.log(out);
 
-    rl.prompt();
+    console.log("\n" + "-".repeat(70) + "\n");
 
-    rl.on('line', (line) => {
-        const input = line.trim();
-        if (!input) {
-            rl.setPrompt(`simulador:${fs.pwd()}> `);
-            rl.prompt();
-            return;
-        }
-
-        try {
-            executeCommand(fs, input);
-        } catch (err) {
-            console.error(`[ERRO]: ${err.message}`);
-        }
-
-        rl.setPrompt(`simulador:${fs.pwd()}> `);
-        rl.prompt();
-    }).on('close', () => {
-        console.log('\nSaindo do simulador. Até mais!');
-        process.exit(0);
-    });
+    console.log("[DEMONSTRAÇÃO ADICIONAL: GERENCIAMENTO DE SSD & WEAR LEVELING]");
+    console.log("> ssd_write 16KB (Simulando 4 escritas/atualizações de páginas em SSD)");
+    fs.ssd.writePages("/dados/planilha.csv", 4);
+    console.log(fs.ssd.getStatusString());
 }
 
-function executeCommand(fs, inputStr) {
-    const tokens = inputStr.match(/(?:[^\s"]+|"[^"]*")+/g) || [];
-    const cleanTokens = tokens.map(t => t.replace(/^"|"$/g, ''));
-    const cmd = cleanTokens[0]?.toLowerCase();
-    const args = cleanTokens.slice(1);
+function runFullDemo(fs) {
+    console.log("\n" + "=".repeat(70));
+    console.log(">>> DEMONSTRAÇÃO COMPLETA: ETAPA 1 E ETAPA 2 <<<");
+    console.log("=".repeat(70) + "\n");
 
-    switch (cmd) {
-        case 'help':
-            console.log(`
-Comandos suportados:
-  mkdir <caminho>                 : Cria diretório
-  create <caminho> --size <tam>   : Cria arquivo (ex: create /sistema/logs/app.log --size 10KB)
-  read <caminho> (ou cat)         : Lê arquivo
-  update <caminho> --size <tam>   : Atualiza arquivo existente
-  rm <caminho> (ou delete)        : Deleta arquivo ou pasta
-  cd <caminho>                    : Muda diretório atual
-  pwd                             : Diretório atual
-  ls [caminho]                    : Lista arquivos e pastas
-  tree                            : Exibe árvore do sistema
-  fs_status [--details]           : Mapa de blocos e relatório de fragmentação
-  strategy <tipo>                 : Define estratégia (INDEXED, CONTIGUOUS, LINKED)
-  compact (ou defrag)             : Compacta o disco
-  demo                            : Executa o fluxo de teste do enunciado
-  exit                            : Fecha o programa
-            `);
-            break;
-
-        case 'mkdir':
-            if (args.length === 0) {
-                console.log("Uso: mkdir <caminho>");
-                return;
-            }
-            fs.mkdir(args[0]);
-            console.log(`Diretório criado: ${args[0]}`);
-            break;
-
-        case 'create':
-            if (args.length === 0) {
-                console.log("Uso: create <caminho> --size <tamanho> (ex: create /sistema/logs/app.log --size 10KB)");
-                return;
-            }
-            let path = args[0];
-            let size = 0;
-            for (let i = 1; i < args.length; i++) {
-                if (args[i] === '--size' && args[i + 1]) {
-                    size = parseSize(args[i + 1]);
-                    i++;
-                }
-            }
-            const created = fs.createFile(path, size);
-            console.log(`Arquivo '${created.getFullPath()}' criado com sucesso (${formatSize(created.size)}).`);
-            break;
-
-        case 'read':
-        case 'cat':
-            if (args.length === 0) {
-                console.log("Uso: read <caminho>");
-                return;
-            }
-            const info = fs.readFile(args[0]);
-            console.log(`--- [ARQUIVO: ${info.path}] ---`);
-            console.log(`Tamanho       : ${info.size} bytes (${info.formattedSize})`);
-            if (info.inodeBlock !== null) console.log(`Bloco Inode   : Bloco ${String(info.inodeBlock).padStart(2, '0')}`);
-            console.log(`Blocos de Dado: ${info.dataBlocks.map(b => 'Bloco ' + String(b).padStart(2, '0')).join(', ') || 'Nenhum'}`);
-            console.log(`Conteúdo      : ${info.content}`);
-            break;
-
-        case 'update':
-            if (args.length === 0) {
-                console.log("Uso: update <caminho> --size <novo_tamanho>");
-                return;
-            }
-            let uPath = args[0];
-            let uSize = 0;
-            for (let i = 1; i < args.length; i++) {
-                if (args[i] === '--size' && args[i + 1]) {
-                    uSize = parseSize(args[i + 1]);
-                    i++;
-                }
-            }
-            fs.updateFile(uPath, uSize);
-            console.log(`Arquivo '${uPath}' atualizado com sucesso para ${formatSize(uSize)}.`);
-            break;
-
-        case 'rm':
-        case 'delete':
-            if (args.length === 0) {
-                console.log("Uso: rm <caminho>");
-                return;
-            }
-            fs.delete(args[0]);
-            console.log(`Item '${args[0]}' removido com sucesso.`);
-            break;
-
-        case 'cd':
-            const target = args[0] || '/';
-            const newPath = fs.cd(target);
-            console.log(`Diretório atual: ${newPath}`);
-            break;
-
-        case 'pwd':
-            console.log(fs.pwd());
-            break;
-
-        case 'ls':
-            const items = fs.list(args[0] || '');
-            if (items.length === 0) {
-                console.log("(Diretório vazio)");
-            } else {
-                items.forEach(it => {
-                    const typeLabel = it.isDir ? '<DIR>' : '<ARQ>';
-                    console.log(`  ${typeLabel.padEnd(6)} ${it.name.padEnd(20)} ${it.formattedSize}`);
-                });
-            }
-            break;
-
-        case 'tree':
-            console.log(fs.getTreeString());
-            break;
-
-        case 'fs_status':
-        case 'status':
-            const details = args.includes('--details') || true;
-            console.log(fs.getDiskStatusString(details));
-            break;
-
-        case 'strategy':
-            if (args.length === 0) {
-                console.log(`Estratégia atual: ${fs.strategy} (Opções: INDEXED, CONTIGUOUS, LINKED)`);
-                return;
-            }
-            console.log(fs.setStrategy(args[0]));
-            break;
-
-        case 'compact':
-        case 'defrag':
-            console.log(fs.compactDisk());
-            break;
-
-        case 'demo':
-            runDemoScenario(fs);
-            break;
-
-        case 'exit':
-        case 'quit':
-            console.log("Encerrando simulador...");
-            process.exit(0);
-
-        default:
-            console.log(`Comando desconhecido: '${cmd}'. Digite 'help' para ajuda.`);
-            break;
-    }
-}
-
-function runDemoScenario(fs) {
-    console.log("\n>>> EXECUTANDO CENÁRIO DE DEMONSTRAÇÃO DO ENUNCIADO <<<\n");
-
+    console.log("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---");
     console.log("> mkdir /sistema");
     fs.mkdir("/sistema");
-
     console.log("> mkdir /sistema/logs");
     fs.mkdir("/sistema/logs");
-
     console.log("> create /sistema/logs/app.log --size 10KB");
     fs.createFile("/sistema/logs/app.log", 10 * 1024);
 
@@ -1023,17 +1356,223 @@ function runDemoScenario(fs) {
 
     console.log("\n[Exemplo 1.2 — Alocação Indexada e Análise de Fragmentação]:");
     console.log(fs.getDiskStatusString(true));
+
+    runStage2Demo(fs);
 }
 
-// Inicialização direta via CLI
+// ==========================================
+// CLI INTERATIVO
+// ==========================================
+function parseWriteCmd(line) {
+    let clean = line.trim();
+    let tracks = null;
+
+    const matchTracks = clean.match(/\[([0-9\s,]+)\]\s*$/);
+    if (matchTracks) {
+        tracks = matchTracks[1].split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
+        const idx = clean.indexOf('[E/S]');
+        if (idx !== -1) clean = clean.slice(0, idx).trim();
+        else clean = clean.slice(0, matchTracks.index).trim();
+    }
+
+    const regex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
+    const parts = [];
+    let match;
+    while ((match = regex.exec(clean)) !== null) {
+        parts.push(match[1] || match[2] || match[0]);
+    }
+
+    const path = parts[1] || '';
+    let size = null;
+    let content = '';
+
+    for (let i = 2; i < parts.length; i++) {
+        if (parts[i] === '--size' && i + 1 < parts.length) {
+            size = parseSize(parts[i + 1]);
+            i++;
+        } else if (parts[i].startsWith('--size=')) {
+            size = parseSize(parts[i].split('=')[1]);
+        } else if (!parts[i].startsWith('-') && !content) {
+            content = parts[i];
+        }
+    }
+
+    return { path, content, size, tracks };
+}
+
+function startCLI() {
+    const fs = new FileSystem();
+    const rl = readline.createInterface({
+        input: process.stdin,
+        output: process.stdout,
+        prompt: `simulador:${fs.pwd()}> `
+    });
+
+    console.log(`
+======================================================================
+  SIMULADOR DE SISTEMA DE ARQUIVOS & ENTRADA/SAÍDA (ETAPAS 1 E 2)
+  Sistemas Operacionais - Prof. Douglas Veras e Silva (Node.js)
+======================================================================
+Comandos da ETAPA 1:
+  mkdir, create, read, update, rm, cd, pwd, ls, tree, fs_status, strategy, compact
+
+Comandos da ETAPA 2:
+  write_file <caminho> ["texto"] [--size <tam>] [trilhas]
+  disk_schedule [trilhas] [--head N] [--algo sstf|scan|c-scan|fcfs]
+  raid_status, raid_config <raid0|raid1|raid4|raid5> [num_discos]
+  raid_fail <id>, raid_recover <id>
+  ssd_status, ssd_write <caminho> [paginas]
+  demo (Etapa 1 + 2), demo2 (Etapa 2)
+======================================================================
+`);
+
+    rl.prompt();
+
+    rl.on('line', (line) => {
+        const raw = line.trim();
+        if (!raw) {
+            rl.prompt();
+            return;
+        }
+
+        try {
+            if (raw.startsWith('write_file')) {
+                const parsed = parseWriteCmd(raw);
+                if (!parsed.path) {
+                    console.log("Uso: write_file <caminho> [\"conteudo\"] [--size <tam>] [trilhas]");
+                } else {
+                    console.log(fs.writeFile(parsed.path, parsed.content, parsed.size, parsed.tracks, true));
+                }
+            } else {
+                const parts = raw.split(/\s+/);
+                const cmd = parts[0].toLowerCase();
+                const args = parts.slice(1);
+
+                switch (cmd) {
+                    case 'demo':
+                        runFullDemo(fs);
+                        break;
+                    case 'demo2':
+                        runStage2Demo(fs);
+                        break;
+                    case 'disk_schedule':
+                        let tracks = [98, 183, 37, 122, 14];
+                        let head = fs.diskScheduler.head;
+                        let algo = fs.diskScheduler.defaultAlgo;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--head' && i + 1 < args.length) head = parseInt(args[++i], 10);
+                            else if (args[i] === '--algo' && i + 1 < args.length) algo = args[++i].toUpperCase();
+                            else if (!args[i].startsWith('-')) {
+                                tracks = args[i].replace(/[\[\]]/g, '').split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
+                            }
+                        }
+                        const res = fs.diskScheduler.schedule(tracks, head, algo);
+                        console.log(DiskScheduler.formatOutput(res));
+                        break;
+                    case 'raid_status':
+                        console.log(fs.raid.getStatusString());
+                        break;
+                    case 'raid_config':
+                        if (args.length === 0) console.log(`Uso: raid_config <raid0|raid1|raid4|raid5> [num_discos] (Atual: ${fs.raid.level})`);
+                        else {
+                            fs.raid.setLevel(args[0], args[1] ? parseInt(args[1], 10) : null);
+                            console.log(`Arranjo RAID configurado para: ${fs.raid.level} com ${fs.raid.numDisks} discos.`);
+                        }
+                        break;
+                    case 'raid_fail':
+                        console.log(fs.raid.failDisk(parseInt(args[0], 10)));
+                        break;
+                    case 'raid_recover':
+                        console.log(fs.raid.recoverDisk(parseInt(args[0], 10)));
+                        break;
+                    case 'ssd_status':
+                        console.log(fs.ssd.getStatusString());
+                        break;
+                    case 'ssd_write':
+                        const p = args[0] || '/dados/teste.bin';
+                        const nPages = args[1] ? parseInt(args[1], 10) : 4;
+                        fs.ssd.writePages(p, nPages);
+                        console.log(`${nPages} páginas gravadas em SSD para '${p}'.`);
+                        break;
+                    case 'mkdir':
+                        fs.mkdir(args[0]);
+                        console.log(`Diretório criado: ${args[0]}`);
+                        break;
+                    case 'create':
+                        let sz = 0;
+                        for (let i = 1; i < args.length; i++) {
+                            if (args[i] === '--size') sz = parseSize(args[++i]);
+                        }
+                        const c = fs.createFile(args[0], sz);
+                        console.log(`Arquivo '${c.getFullPath()}' criado (${formatSize(c.size)}).`);
+                        break;
+                    case 'read':
+                    case 'cat':
+                        const r = fs.readFile(args[0]);
+                        console.log(`--- [ARQUIVO: ${r.path}] ---\nTamanho: ${formatSize(r.size)}\nBlocos: ${r.dataBlocks.join(', ')}`);
+                        break;
+                    case 'update':
+                        let uSz = 0;
+                        for (let i = 1; i < args.length; i++) {
+                            if (args[i] === '--size') uSz = parseSize(args[++i]);
+                        }
+                        fs.updateFile(args[0], uSz);
+                        console.log(`Arquivo '${args[0]}' atualizado para ${formatSize(uSz)}.`);
+                        break;
+                    case 'rm':
+                        fs.delete(args[0]);
+                        console.log(`Item '${args[0]}' removido.`);
+                        break;
+                    case 'cd':
+                        console.log(`Diretório atual: ${fs.cd(args[0] || '/')}`);
+                        break;
+                    case 'pwd':
+                        console.log(fs.pwd());
+                        break;
+                    case 'ls':
+                        fs.list(args[0] || '').forEach(it => {
+                            console.log(`  ${it.isDir ? '<DIR>' : '<ARQ>'} ${it.name.padEnd(20)} ${it.formattedSize}`);
+                        });
+                        break;
+                    case 'tree':
+                        console.log(fs.getTreeString());
+                        break;
+                    case 'fs_status':
+                        console.log(fs.getDiskStatusString(true));
+                        break;
+                    case 'strategy':
+                        console.log(args[0] ? fs.setStrategy(args[0]) : `Estratégia atual: ${fs.strategy}`);
+                        break;
+                    case 'compact':
+                        console.log(fs.compactDisk());
+                        break;
+                    case 'exit':
+                        process.exit(0);
+                        break;
+                    default:
+                        console.log(`Comando desconhecido: '${cmd}'.`);
+                        break;
+                }
+            }
+        } catch (e) {
+            console.log(`[ERRO]: ${e.message}`);
+        }
+
+        rl.setPrompt(`simulador:${fs.pwd()}> `);
+        rl.prompt();
+    });
+}
+
 if (require.main === module) {
-    // Se passar argumento 'demo' na linha de comando: node simulator.js demo
-    if (process.argv.includes('--demo') || process.argv.includes('demo')) {
+    if (process.argv.includes('demo2') || process.argv.includes('--demo2')) {
         const fs = new FileSystem();
-        runDemoScenario(fs);
+        runStage2Demo(fs);
+    } else if (process.argv.includes('demo') || process.argv.includes('--demo')) {
+        const fs = new FileSystem();
+        runFullDemo(fs);
     } else {
         startCLI();
     }
 }
 
-module.exports = { FileSystem, SimulatedDisk, FSNode, parseSize, formatSize };
+module.exports = { FileSystem, SimulatedDisk, FSNode, DiskScheduler, RAIDArray, SSDManager, parseSize, formatSize };

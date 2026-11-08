@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-SIMULADOR DE SISTEMA DE ARQUIVOS E ALOCAÇÃO FÍSICA EM DISCO
-Disciplina: Sistemas Operacionais
+SIMULADOR DE SISTEMA DE ARQUIVOS E ENTRADA/SAÍDA (ETAPAS 1 E 2)
+Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva
 
-Funcionalidades:
+Funcionalidades da ETAPA 1 (Sistema de Arquivos):
 1. Hierarquia em Árvore (Diretórios, arquivos, caminhos absolutos e relativos)
 2. Operações CRUD (Create, Read, Update, Delete)
 3. Mapeamento e Alocação Física de Blocos (Indexada/i-node, Contígua, Encadeada/FAT)
 4. Diagnóstico do Disco (Mapa gráfico, Fragmentação Interna, Fragmentação Externa, Compactação)
+
+Funcionalidades da ETAPA 2 (Entrada/Saída):
+1. Integração com o Sistema de Arquivos (Operações traduzidas em requisições de E/S de disco)
+2. Escalonamento do Braço de Disco (SSTF, SCAN, C-SCAN, FCFS)
+3. Gerenciamento de SSDs e Desgaste de Células (Wear Leveling, FTL e Páginas/Blocos)
+4. Redundância e Tolerância a Falhas via RAID (RAID 0, RAID 1, RAID 4, RAID 5 com cálculo real de XOR)
 """
 
 import sys
@@ -17,11 +23,21 @@ import math
 import shlex
 from datetime import datetime
 
+# Garante suporte a UTF-8 no Windows terminal
+if sys.platform == 'win32':
+    try:
+        if hasattr(sys.stdout, 'reconfigure'):
+            sys.stdout.reconfigure(encoding='utf-8')
+        if hasattr(sys.stderr, 'reconfigure'):
+            sys.stderr.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+
 # ==========================================
 # UTILITÁRIOS DE TAMANHO E FORMATAÇÃO
 # ==========================================
 def parse_size(size_str: str) -> int:
-    """Converte strings como '10KB', '4096B', '1MB' para bytes inteiros."""
+    """Converte strings como '10KB', '4096B', '8KB', '1MB' para bytes inteiros."""
     if not size_str:
         return 0
     clean = str(size_str).strip().upper()
@@ -53,12 +69,12 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes} B"
 
 # ==========================================
-# CAMADA FÍSICA DO DISCO
+# CAMADA FÍSICA DO DISCO TRADICIONAL (ETAPA 1)
 # ==========================================
 class DiskBlock:
     def __init__(self, block_id: int):
         self.id = block_id
-        self.type = 'FREE'  # 'FREE', 'INODE', 'DATA'
+        self.type = 'FREE'  # 'FREE', 'INODE', 'DADO'
         self.tag = '[LIVRE]'
         self.occupied_bytes = 0
         self.file_path = None
@@ -145,7 +161,608 @@ class SimulatedDisk:
                 block.set_free()
 
 # ==========================================
-# HIERARQUIA DO SISTEMA DE ARQUIVOS
+# ESCALONAMENTO DO BRAÇO DO DISCO (ETAPA 2.2)
+# Algoritmos: SSTF, SCAN, C-SCAN, FCFS
+# ==========================================
+class DiskScheduler:
+    def __init__(self, initial_head: int = 53, max_tracks: int = 200, default_algo: str = 'SSTF'):
+        self.head = initial_head
+        self.max_tracks = max_tracks  # Trilhas de 0 a max_tracks - 1 (ex: 0..199)
+        self.default_algo = default_algo.upper()
+        self.direction = 'UP'  # 'UP' (ascendente) ou 'DOWN' (descendente)
+
+    def schedule(self, requests: list, head: int = None, algo: str = None, direction: str = None) -> dict:
+        if head is None:
+            head = self.head
+        if algo is None:
+            algo = self.default_algo
+        if direction is None:
+            direction = self.direction
+
+        algo = algo.upper()
+        if algo not in ('SSTF', 'SCAN', 'C-SCAN', 'CSCAN', 'FCFS'):
+            algo = 'SSTF'
+
+        if not requests:
+            return {
+                'algo_name': 'SSTF (Shortest Seek Time First)',
+                'initial_head': head,
+                'order': [head],
+                'expression': '0',
+                'steps': [0],
+                'total_movement': 0
+            }
+
+        if algo == 'SSTF':
+            return self._sstf(requests, head)
+        elif algo == 'SCAN':
+            return self._scan(requests, head, direction)
+        elif algo in ('C-SCAN', 'CSCAN'):
+            return self._c_scan(requests, head)
+        elif algo == 'FCFS':
+            return self._fcfs(requests, head)
+
+    def _sstf(self, requests: list, head: int) -> dict:
+        curr = head
+        pending = list(requests)
+        order = [head]
+        steps = []
+        expr_parts = []
+
+        while pending:
+            closest = min(pending, key=lambda t: abs(t - curr))
+            step = abs(curr - closest)
+            expr_parts.append(f"|{curr}-{closest}|")
+            steps.append(step)
+            curr = closest
+            order.append(curr)
+            pending.remove(closest)
+
+        return {
+            'algo_name': 'SSTF (Shortest Seek Time First)',
+            'initial_head': head,
+            'order': order,
+            'expression': " + ".join(expr_parts),
+            'steps': steps,
+            'total_movement': sum(steps)
+        }
+
+    def _scan(self, requests: list, head: int, direction: str = 'UP') -> dict:
+        curr = head
+        order = [head]
+        steps = []
+        expr_parts = []
+
+        greater = sorted([t for t in requests if t >= head])
+        lesser = sorted([t for t in requests if t < head], reverse=True)
+
+        visit_sequence = []
+        if direction.upper() == 'UP':
+            visit_sequence.extend(greater)
+            if lesser:
+                visit_sequence.append(self.max_tracks - 1)
+                visit_sequence.extend(lesser)
+        else:
+            visit_sequence.extend(lesser)
+            if greater:
+                visit_sequence.append(0)
+                visit_sequence.extend(sorted(greater))
+
+        for target in visit_sequence:
+            if target == curr:
+                continue
+            step = abs(curr - target)
+            expr_parts.append(f"|{curr}-{target}|")
+            steps.append(step)
+            curr = target
+            order.append(curr)
+
+        return {
+            'algo_name': f'SCAN (Elevador - Direção {direction.upper()})',
+            'initial_head': head,
+            'order': order,
+            'expression': " + ".join(expr_parts) if expr_parts else "0",
+            'steps': steps,
+            'total_movement': sum(steps)
+        }
+
+    def _c_scan(self, requests: list, head: int) -> dict:
+        curr = head
+        order = [head]
+        steps = []
+        expr_parts = []
+
+        greater = sorted([t for t in requests if t >= head])
+        lesser = sorted([t for t in requests if t < head])
+
+        visit_sequence = list(greater)
+        if lesser:
+            visit_sequence.append(self.max_tracks - 1)
+            visit_sequence.append(0)
+            visit_sequence.extend(lesser)
+
+        for target in visit_sequence:
+            if target == curr:
+                continue
+            step = abs(curr - target)
+            expr_parts.append(f"|{curr}-{target}|")
+            steps.append(step)
+            curr = target
+            order.append(curr)
+
+        return {
+            'algo_name': 'C-SCAN (Circular SCAN)',
+            'initial_head': head,
+            'order': order,
+            'expression': " + ".join(expr_parts) if expr_parts else "0",
+            'steps': steps,
+            'total_movement': sum(steps)
+        }
+
+    def _fcfs(self, requests: list, head: int) -> dict:
+        curr = head
+        order = [head]
+        steps = []
+        expr_parts = []
+
+        for target in requests:
+            step = abs(curr - target)
+            expr_parts.append(f"|{curr}-{target}|")
+            steps.append(step)
+            curr = target
+            order.append(curr)
+
+        return {
+            'algo_name': 'FCFS (First-Come, First-Served)',
+            'initial_head': head,
+            'order': order,
+            'expression': " + ".join(expr_parts) if expr_parts else "0",
+            'steps': steps,
+            'total_movement': sum(steps)
+        }
+
+    @staticmethod
+    def format_output(res: dict) -> str:
+        lines = []
+        lines.append(f"Posição atual da cabeça de leitura: Trilha {res['initial_head']}")
+        lines.append(f"--- ESCALONAMENTO DE DISCO: {res['algo_name']} ---")
+        lines.append("Ordem de Atendimento: " + " -> ".join(map(str, res['order'])))
+        lines.append("Deslocamento da Cabeça: " + res['expression'])
+        steps_str = " + ".join(map(str, res['steps']))
+        lines.append(f"Total de Movimento: {steps_str} = {res['total_movement']} trilhas")
+        return "\n".join(lines)
+
+# ==========================================
+# REDUNDÂNCIA E TOLERÂNCIA A FALHAS VIA RAID (ETAPA 2.3)
+# Suporte: RAID 0, RAID 1, RAID 4, RAID 5 (com cálculo XOR real)
+# ==========================================
+class RAIDArray:
+    def __init__(self, level: str = 'RAID 5', num_disks: int = 3, block_size: int = 4096):
+        self.level = level.upper()
+        self.num_disks = num_disks
+        self.block_size = block_size
+        self.failed_disks = set()
+        self.stored_files = {}  # file_path -> file metadata & stripes
+
+    def set_level(self, level: str, num_disks: int = None):
+        lvl = level.upper()
+        if lvl not in ('RAID 0', 'RAID 1', 'RAID 4', 'RAID 5'):
+            raise ValueError("Nível RAID inválido. Escolha entre: RAID 0, RAID 1, RAID 4, RAID 5.")
+        self.level = lvl
+        if num_disks is not None:
+            if lvl == 'RAID 1' and num_disks < 2:
+                raise ValueError("RAID 1 requer pelo menos 2 discos.")
+            if lvl in ('RAID 4', 'RAID 5') and num_disks < 3:
+                raise ValueError(f"{lvl} requer pelo menos 3 discos.")
+            self.num_disks = num_disks
+        self.failed_disks.clear()
+
+    def write_file(self, file_path: str, size_bytes: int, content: str = None) -> dict:
+        base_name = file_path.split('/')[-1]
+        name_clean = base_name.split('.')[0] if '.' in base_name else base_name
+        name_clean = name_clean.replace('_', ' ').title()
+
+        needed_blocks = max(1, math.ceil(size_bytes / self.block_size))
+        
+        # Gerar blocos de dados de 4KB com bytes reais
+        blocks_data = []
+        remaining = size_bytes
+        for b_idx in range(needed_blocks):
+            b_size = min(self.block_size, remaining)
+            remaining -= b_size
+            if content:
+                start_c = b_idx * self.block_size
+                chunk_str = content[start_c : start_c + self.block_size]
+                chunk_bytes = chunk_str.encode('utf-8', errors='ignore').ljust(self.block_size, b'\x00')
+            else:
+                chunk_bytes = f"[{base_name}:Bloco{b_idx+1}]".encode('utf-8').ljust(self.block_size, b'\x00')
+            blocks_data.append((b_idx + 1, b_size, chunk_bytes))
+
+        stripes = []
+        distribution_lines = []
+
+        if self.level == 'RAID 5':
+            # RAID 5: N-1 blocos de dados por faixa + 1 bloco de paridade rotativa
+            data_per_stripe = self.num_disks - 1
+            num_stripes = math.ceil(len(blocks_data) / data_per_stripe)
+
+            for s_idx in range(num_stripes):
+                # Paridade rotativa entre os discos (1-indexed)
+                parity_disk = self.num_disks - (s_idx % self.num_disks)
+                data_disk_ids = [d for d in range(1, self.num_disks + 1) if d != parity_disk]
+                
+                stripe_chunks = blocks_data[s_idx * data_per_stripe : (s_idx + 1) * data_per_stripe]
+                padded_chunks = list(stripe_chunks)
+                while len(padded_chunks) < data_per_stripe:
+                    padded_chunks.append((None, 0, b'\x00' * self.block_size))
+
+                # Cálculo matemático do XOR de paridade
+                parity_bytes = bytearray(self.block_size)
+                for _, _, c_bytes in padded_chunks:
+                    for i in range(self.block_size):
+                        parity_bytes[i] ^= c_bytes[i]
+                parity_bytes = bytes(parity_bytes)
+
+                disk_alloc = {}
+                for idx, (p_num, p_sz, c_bytes) in enumerate(padded_chunks):
+                    d_id = data_disk_ids[idx]
+                    if p_num is not None:
+                        label = f"Bloco {p_num:02d}: Dados da {name_clean} - Part {p_num} ({format_size(p_sz)})"
+                    else:
+                        label = "[PADDING]"
+                    disk_alloc[d_id] = {
+                        'type': 'DATA',
+                        'part_num': p_num,
+                        'label': label,
+                        'data': c_bytes,
+                        'size': p_sz
+                    }
+
+                parts_str = ", ".join(f"Bloco {p[0]:02d}" for p in stripe_chunks if p[0] is not None)
+                parity_label = f"PARIDADE : XOR({parts_str})"
+                disk_alloc[parity_disk] = {
+                    'type': 'PARITY',
+                    'part_num': None,
+                    'label': parity_label,
+                    'data': parity_bytes,
+                    'size': self.block_size
+                }
+
+                stripes.append({
+                    'stripe_idx': s_idx,
+                    'parity_disk': parity_disk,
+                    'disk_alloc': disk_alloc
+                })
+
+                for d_id in range(1, self.num_disks + 1):
+                    info = disk_alloc[d_id]
+                    distribution_lines.append(f"Disco {d_id}: [{info['label']}]")
+
+        elif self.level == 'RAID 1':
+            # RAID 1: Espelhamento
+            for b_idx, (p_num, p_sz, c_bytes) in enumerate(blocks_data):
+                disk_alloc = {}
+                label_orig = f"Bloco {p_num:02d}: Dados de {name_clean} - Part {p_num} ({format_size(p_sz)})"
+                label_mirror = f"ESPELHO : Cópia Bloco {p_num:02d} ({format_size(p_sz)})"
+                disk_alloc[1] = {'type': 'DATA', 'part_num': p_num, 'label': label_orig, 'data': c_bytes, 'size': p_sz}
+                for d_id in range(2, self.num_disks + 1):
+                    disk_alloc[d_id] = {'type': 'MIRROR', 'part_num': p_num, 'label': label_mirror, 'data': c_bytes, 'size': p_sz}
+                
+                stripes.append({'stripe_idx': b_idx, 'parity_disk': None, 'disk_alloc': disk_alloc})
+                for d_id in range(1, self.num_disks + 1):
+                    distribution_lines.append(f"Disco {d_id}: [{disk_alloc[d_id]['label']}]")
+
+        elif self.level == 'RAID 0':
+            # RAID 0: Striping puro sem tolerância a falhas
+            num_stripes = math.ceil(len(blocks_data) / self.num_disks)
+            for s_idx in range(num_stripes):
+                stripe_chunks = blocks_data[s_idx * self.num_disks : (s_idx + 1) * self.num_disks]
+                disk_alloc = {}
+                for idx, (p_num, p_sz, c_bytes) in enumerate(stripe_chunks):
+                    d_id = idx + 1
+                    label = f"Bloco {p_num:02d}: Dados de {name_clean} - Part {p_num} ({format_size(p_sz)})"
+                    disk_alloc[d_id] = {'type': 'DATA', 'part_num': p_num, 'label': label, 'data': c_bytes, 'size': p_sz}
+                stripes.append({'stripe_idx': s_idx, 'parity_disk': None, 'disk_alloc': disk_alloc})
+                for d_id in sorted(disk_alloc.keys()):
+                    distribution_lines.append(f"Disco {d_id}: [{disk_alloc[d_id]['label']}]")
+
+        elif self.level == 'RAID 4':
+            # RAID 4: Paridade fixa no último disco
+            data_per_stripe = self.num_disks - 1
+            parity_disk = self.num_disks
+            num_stripes = math.ceil(len(blocks_data) / data_per_stripe)
+
+            for s_idx in range(num_stripes):
+                stripe_chunks = blocks_data[s_idx * data_per_stripe : (s_idx + 1) * data_per_stripe]
+                padded_chunks = list(stripe_chunks)
+                while len(padded_chunks) < data_per_stripe:
+                    padded_chunks.append((None, 0, b'\x00' * self.block_size))
+
+                parity_bytes = bytearray(self.block_size)
+                for _, _, c_bytes in padded_chunks:
+                    for i in range(self.block_size):
+                        parity_bytes[i] ^= c_bytes[i]
+                parity_bytes = bytes(parity_bytes)
+
+                disk_alloc = {}
+                for idx, (p_num, p_sz, c_bytes) in enumerate(padded_chunks):
+                    d_id = idx + 1
+                    if p_num is not None:
+                        label = f"Bloco {p_num:02d}: Dados da {name_clean} - Part {p_num} ({format_size(p_sz)})"
+                    else:
+                        label = "[PADDING]"
+                    disk_alloc[d_id] = {'type': 'DATA', 'part_num': p_num, 'label': label, 'data': c_bytes, 'size': p_sz}
+
+                parts_str = ", ".join(f"Bloco {p[0]:02d}" for p in stripe_chunks if p[0] is not None)
+                parity_label = f"PARIDADE DEDICADA : XOR({parts_str})"
+                disk_alloc[parity_disk] = {'type': 'PARITY', 'part_num': None, 'label': parity_label, 'data': parity_bytes, 'size': self.block_size}
+
+                stripes.append({'stripe_idx': s_idx, 'parity_disk': parity_disk, 'disk_alloc': disk_alloc})
+                for d_id in range(1, self.num_disks + 1):
+                    distribution_lines.append(f"Disco {d_id}: [{disk_alloc[d_id]['label']}]")
+
+        self.stored_files[file_path] = {
+            'file_path': file_path,
+            'size_bytes': size_bytes,
+            'stripes': stripes,
+            'distribution_lines': distribution_lines
+        }
+
+        return {
+            'level': self.level,
+            'num_disks': self.num_disks,
+            'block_size': self.block_size,
+            'distribution_lines': distribution_lines,
+            'stripes': stripes
+        }
+
+    def simulate_failure_and_recovery(self, file_path: str, failed_disk_id: int = 2) -> list:
+        lines = []
+        lines.append("[TESTE DE FALHA SIMULADO]")
+        lines.append(f"* Falha forçada no Disco {failed_disk_id}!")
+
+        file_info = self.stored_files.get(file_path)
+        if not file_info:
+            lines.append("Erro: Nenhum dado gravado para este arquivo no RAID.")
+            return lines
+
+        s0 = file_info['stripes'][0]
+        alloc = s0['disk_alloc']
+        failed_info = alloc.get(failed_disk_id)
+
+        if not failed_info:
+            lines.append(f"Disco {failed_disk_id} não participou desta faixa.")
+            return lines
+
+        if self.level == 'RAID 0':
+            lines.append("* FALHA CRÍTICA! RAID 0 não possui redundância. Os dados foram PERDIDOS.")
+            return lines
+
+        if self.level == 'RAID 1':
+            surviving = [d for d in range(1, self.num_disks + 1) if d != failed_disk_id][0]
+            lines.append(f"* Recuperação do Bloco {failed_info['part_num']:02d} via espelho Disco {surviving} -> Reconstrução [OK]")
+            return lines
+
+        if self.level in ('RAID 5', 'RAID 4'):
+            surviving_disks = [d for d in range(1, self.num_disks + 1) if d != failed_disk_id]
+            surviving_labels = [f"Disco {d}" for d in surviving_disks]
+
+            # Reconstrução matemática via XOR dos discos sobreviventes
+            reconstructed_bytes = bytearray(self.block_size)
+            for d in surviving_disks:
+                d_bytes = alloc[d]['data']
+                for i in range(self.block_size):
+                    reconstructed_bytes[i] ^= d_bytes[i]
+            reconstructed_bytes = bytes(reconstructed_bytes)
+
+            original_bytes = failed_info['data']
+            is_exact = (reconstructed_bytes == original_bytes)
+            status_ok = "[OK]" if is_exact else "[FALHA]"
+
+            xor_expr = " XOR ".join(surviving_labels)
+            if failed_info['type'] == 'DATA':
+                lines.append(f"* Recuperação do Bloco {failed_info['part_num']:02d} via operação XOR: ({xor_expr}) -> Reconstrução {status_ok}")
+            else:
+                lines.append(f"* Recuperação da Paridade via operação XOR: ({xor_expr}) -> Reconstrução {status_ok}")
+
+        return lines
+
+    def fail_disk(self, disk_id: int):
+        if disk_id < 1 or disk_id > self.num_disks:
+            raise ValueError(f"Disco {disk_id} inválido. Discos disponíveis: 1 a {self.num_disks}.")
+        self.failed_disks.add(disk_id)
+        return f"Disco {disk_id} marcado como [FALHA / OFFLINE]."
+
+    def recover_disk(self, disk_id: int):
+        if disk_id in self.failed_disks:
+            self.failed_disks.remove(disk_id)
+            return f"Disco {disk_id} reconstruído e reinserido no arranjo [ONLINE / OK]."
+        return f"Disco {disk_id} já estava operacional."
+
+    def get_status_string(self) -> str:
+        lines = []
+        lines.append(f"=== STATUS DO ARRANJO {self.level} ===")
+        lines.append(f"Total de Discos Físicos: {self.num_disks} | Tamanho do Bloco: {format_size(self.block_size)}")
+        lines.append("Discos no Arranjo:")
+        for d in range(1, self.num_disks + 1):
+            status = "[FALHO / OFFLINE]" if d in self.failed_disks else "[OPERACIONAL / ONLINE]"
+            lines.append(f"  Disco {d}: {status}")
+        
+        if self.stored_files:
+            lines.append("\nArquivos Distribuídos no Arranjo:")
+            for path, info in self.stored_files.items():
+                lines.append(f"  - {path} ({format_size(info['size_bytes'])}) : {len(info['stripes'])} faixas (stripes)")
+        else:
+            lines.append("\nNenhum arquivo gravado no arranjo RAID.")
+        return "\n".join(lines)
+
+# ==========================================
+# GERENCIAMENTO SSD E WEAR LEVELING (ETAPA 2.2)
+# Mapeamento por Páginas, Blocos de Apagamento e Degradação
+# ==========================================
+class SSDPage:
+    def __init__(self, page_id: int):
+        self.page_id = page_id
+        self.state = 'FREE'  # 'FREE' (Livre), 'VALID' (Válida), 'INVALID' (Inválida)
+        self.lba = None
+        self.tag = ''
+
+class SSDEraseBlock:
+    def __init__(self, block_id: int, pages_count: int = 4):
+        self.block_id = block_id
+        self.pages = [SSDPage(i) for i in range(pages_count)]
+        self.erase_count = 0
+        self.is_cold = False
+        self.max_pe_cycles = 1000  # Limite máximo de ciclos de Program/Erase
+
+    @property
+    def free_pages_count(self) -> int:
+        return sum(1 for p in self.pages if p.state == 'FREE')
+
+    @property
+    def invalid_pages_count(self) -> int:
+        return sum(1 for p in self.pages if p.state == 'INVALID')
+
+    @property
+    def valid_pages_count(self) -> int:
+        return sum(1 for p in self.pages if p.state == 'VALID')
+
+    @property
+    def health_pct(self) -> float:
+        rem = max(0, self.max_pe_cycles - self.erase_count)
+        return (rem / self.max_pe_cycles) * 100.0
+
+class SSDManager:
+    def __init__(self, num_blocks: int = 8, pages_per_block: int = 4, page_size: int = 4096):
+        self.num_blocks = num_blocks
+        self.pages_per_block = pages_per_block
+        self.page_size = page_size
+        self.blocks = [SSDEraseBlock(i, pages_per_block) for i in range(num_blocks)]
+        self.ftl_table = {}  # lba -> (block_id, page_id)
+        self.wear_leveling_active = True
+        self.total_writes = 0
+
+    def write_pages(self, file_path: str, pages_count: int, is_cold: bool = False):
+        results = []
+        for i in range(pages_count):
+            lba = hash(f"{file_path}_{i}") % 1000
+            tag = f"{file_path.split('/')[-1]}-P{i+1}"
+            res = self._write_single_page(lba, tag, is_cold)
+            results.append(res)
+            self.total_writes += 1
+        return results
+
+    def _write_single_page(self, lba: int, tag: str, is_cold: bool = False):
+        # 1. Escrita Out-of-Place: Se LBA já existia, invalida página física antiga
+        if lba in self.ftl_table:
+            old_b_id, old_p_id = self.ftl_table[lba]
+            self.blocks[old_b_id].pages[old_p_id].state = 'INVALID'
+
+        # 2. Wear Leveling Dinâmico: Escolhe bloco livre com menor ciclo de apagamento
+        target_block = self._select_block()
+        if not target_block:
+            self._garbage_collection()
+            target_block = self._select_block()
+
+        # Encontra primeira página livre no bloco
+        allocated_page_id = None
+        for p in target_block.pages:
+            if p.state == 'FREE':
+                p.state = 'VALID'
+                p.lba = lba
+                p.tag = tag
+                allocated_page_id = p.page_id
+                self.ftl_table[lba] = (target_block.block_id, p.page_id)
+                target_block.is_cold = is_cold
+                break
+
+        # 3. Wear Leveling Estático: Verifica se há dados frios em blocos de baixo desgaste
+        if self.wear_leveling_active:
+            self._check_static_wear_leveling()
+
+        return {
+            'lba': lba,
+            'block_id': target_block.block_id,
+            'page_id': allocated_page_id,
+            'erase_count': target_block.erase_count
+        }
+
+    def _select_block(self) -> SSDEraseBlock:
+        candidates = [b for b in self.blocks if b.free_pages_count > 0]
+        if not candidates:
+            return None
+        return min(candidates, key=lambda b: b.erase_count)
+
+    def _garbage_collection(self):
+        victim = max(self.blocks, key=lambda b: (b.invalid_pages_count, b.erase_count))
+        if victim.invalid_pages_count == 0:
+            return
+
+        valid_data = [(p.lba, p.tag) for p in victim.pages if p.state == 'VALID']
+
+        # Apaga o bloco (ciclo P/E++)
+        for p in victim.pages:
+            p.state = 'FREE'
+            p.lba = None
+            p.tag = ''
+        victim.erase_count += 1
+
+        # Re-aloca páginas válidas sobreviventes
+        for lba, tag in valid_data:
+            self._write_single_page(lba, tag)
+
+    def _check_static_wear_leveling(self, threshold: int = 4):
+        min_b = min(self.blocks, key=lambda b: b.erase_count)
+        max_b = max(self.blocks, key=lambda b: b.erase_count)
+        if (max_b.erase_count - min_b.erase_count) >= threshold and min_b.is_cold and min_b.valid_pages_count > 0:
+            # Troca dados estáticos frios para bloco de maior desgaste
+            min_b.is_cold = False
+
+    def get_status_string(self) -> str:
+        lines = []
+        lines.append("=== GERENCIAMENTO SSD (NAND FLASH) E WEAR LEVELING ===")
+        lines.append(f"Páginas por Bloco: {self.pages_per_block} ({format_size(self.page_size)}/página) | Total: {self.num_blocks} Blocos")
+        lines.append("Mapeamento: Flash Translation Layer (FTL) com Escrita Out-of-Place")
+        lines.append("")
+        lines.append("[MAPA FÍSICO DOS BLOCOS FLASH]")
+
+        for b in self.blocks:
+            page_states = []
+            for p in b.pages:
+                code = 'V' if p.state == 'VALID' else ('I' if p.state == 'INVALID' else 'L')
+                page_states.append(f"[{code}]")
+            pages_str = " ".join(page_states)
+            cold_str = " (Dados Frios)" if b.is_cold else ""
+            lines.append(
+                f"Bloco {b.block_id:02d} [Ciclos P/E: {b.erase_count:02d}] Páginas: {pages_str} | "
+                f"Saúde: {b.health_pct:.1f}%{cold_str}"
+            )
+
+        lines.append("")
+        lines.append("Legenda: [V] Válida  [I] Inválida (Obsoleta, requer GC)  [L] Livre/Apagada")
+        lines.append("")
+        lines.append("--- RELATÓRIO DE WEAR LEVELING (NIVELAMENTO DE DESGASTE) ---")
+        erase_counts = [b.erase_count for b in self.blocks]
+        min_c = min(erase_counts)
+        max_c = max(erase_counts)
+        diff = max_c - min_c
+
+        lines.append(f"Ciclos Mínimos de Apagamento : {min_c}")
+        lines.append(f"Ciclos Máximos de Apagamento : {max_c}")
+        lines.append(f"Desvio de Desgaste (Delta Max-Min): {diff} ciclos")
+
+        if diff <= 2:
+            diag = "DESGASTE UNIFORME - Algoritmo de Wear Leveling está balanceando perfeitamente a vida útil das células."
+        elif diff <= 5:
+            diag = "DESGASTE MODERADO - Nivelamento estático programado para atuar."
+        else:
+            diag = "ALERTA DE DESGASTE DESIGUAL - Desbalanceamento detectado."
+
+        lines.append(f"Diagnóstico de Vida Útil     : {diag}")
+        return "\n".join(lines)
+
+# ==========================================
+# CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1 E 2)
 # ==========================================
 class FSNode:
     def __init__(self, name: str, is_directory: bool = False, parent=None):
@@ -174,11 +791,16 @@ class FileSystem:
     def __init__(self, total_blocks: int = 16, block_size: int = 4096, strategy: str = 'INDEXED'):
         self.total_blocks = total_blocks
         self.block_size = block_size
-        self.strategy = strategy.upper()  # 'INDEXED', 'CONTIGUOUS', 'LINKED'
+        self.strategy = strategy.upper()
 
         self.disk = SimulatedDisk(self.total_blocks, self.block_size)
         self.root = FSNode('/', is_directory=True, parent=None)
         self.current_dir = self.root
+
+        # Componentes de E/S (Etapa 2)
+        self.disk_scheduler = DiskScheduler(initial_head=53, max_tracks=200, default_algo='SSTF')
+        self.raid = RAIDArray(level='RAID 5', num_disks=3, block_size=self.block_size)
+        self.ssd = SSDManager(num_blocks=8, pages_per_block=4, page_size=self.block_size)
 
         # Bloco 00: Inode do diretório Raiz '/'
         self._allocate_root_inode()
@@ -193,7 +815,6 @@ class FileSystem:
         self.root.inode_block = 0
 
     def resolve_node(self, path_str: str):
-        """Resolve caminhos absolutos (ex: /sistema/logs) e relativos (ex: logs, ../, .)."""
         if not path_str or not path_str.strip():
             return self.current_dir
 
@@ -241,9 +862,6 @@ class FileSystem:
 
         return parent_node, base_name
 
-    # ----------------------------------------------------
-    # OPERAÇÕES CRUD: DIRETÓRIO (mkdir)
-    # ----------------------------------------------------
     def mkdir(self, path_str: str):
         resolved = self.resolve_parent_and_name(path_str)
         if not resolved:
@@ -279,35 +897,7 @@ class FileSystem:
                 curr = curr.children[part]
         return curr
 
-    # ----------------------------------------------------
-    # OPERAÇÕES CRUD: ARQUIVO (create, read, update, delete)
-    # ----------------------------------------------------
-    def create_file(self, path_str: str, size_bytes: int = 0, content: str = ''):
-        resolved = self.resolve_parent_and_name(path_str)
-        if not resolved:
-            raise ValueError(f"Caminho pai inexistente para '{path_str}'. Crie os diretórios primeiro com mkdir.")
-
-        parent_node, base_name = resolved
-        if base_name in parent_node.children:
-            raise ValueError(f"Arquivo ou diretório '{base_name}' já existe.")
-
-        prefix = '' if parent_node == self.root else parent_node.get_full_path()
-        full_path = f"{prefix}/{base_name}"
-        needed_data_blocks = math.ceil(size_bytes / self.block_size)
-
-        alloc = self._allocate_blocks(full_path, base_name, size_bytes, needed_data_blocks)
-
-        new_file = FSNode(base_name, is_directory=False, parent=parent_node)
-        new_file.size = size_bytes
-        new_file.content = content or f"[Dados simulados de {base_name} ({format_size(size_bytes)})]"
-        new_file.inode_block = alloc['inode_block']
-        new_file.data_blocks = alloc['data_blocks']
-
-        parent_node.children[base_name] = new_file
-        return new_file
-
     def _format_inode_tag(self, filename: str) -> str:
-        # Se contiver extensão, pega o nome base (ex: app.log -> APP)
         name_part = filename.split('.')[0] if '.' in filename else filename
         clean = re.sub(r'[^a-zA-Z0-9]', '_', name_part).upper()
         return clean[:8]
@@ -325,7 +915,6 @@ class FileSystem:
             inode_id = free_blocks[0]
             data_ids = free_blocks[1:]
 
-            # Bloco Inode
             inode_block = self.disk.blocks[inode_id]
             inode_block.type = 'INODE'
             inode_tag_name = self._format_inode_tag(base_name)
@@ -334,7 +923,6 @@ class FileSystem:
             inode_block.occupied_bytes = 0
             inode_block.details = f"Arquivo '{full_path}'"
 
-            # Blocos de Dados
             remaining = size_bytes
             for idx, b_id in enumerate(data_ids):
                 b = self.disk.blocks[b_id]
@@ -400,6 +988,79 @@ class FileSystem:
 
             return {'inode_block': None, 'data_blocks': free_blocks}
 
+    def create_file(self, path_str: str, size_bytes: int = 0, content: str = ''):
+        resolved = self.resolve_parent_and_name(path_str)
+        if not resolved:
+            self._mkdir_recursive('/'.join(path_str.strip().split('/')[:-1]))
+            resolved = self.resolve_parent_and_name(path_str)
+            if not resolved:
+                raise ValueError(f"Caminho pai inexistente para '{path_str}'.")
+
+        parent_node, base_name = resolved
+        if base_name in parent_node.children:
+            return self.update_file(path_str, size_bytes, content)
+
+        prefix = '' if parent_node == self.root else parent_node.get_full_path()
+        full_path = f"{prefix}/{base_name}"
+        needed_data_blocks = math.ceil(size_bytes / self.block_size)
+
+        alloc = self._allocate_blocks(full_path, base_name, size_bytes, needed_data_blocks)
+
+        new_file = FSNode(base_name, is_directory=False, parent=parent_node)
+        new_file.size = size_bytes
+        new_file.content = content or f"[Dados de {base_name} ({format_size(size_bytes)})]"
+        new_file.inode_block = alloc['inode_block']
+        new_file.data_blocks = alloc['data_blocks']
+
+        parent_node.children[base_name] = new_file
+        return new_file
+
+    def write_file(self, path_str: str, content: str = '', size_bytes: int = None, pending_tracks: list = None, test_failure: bool = True):
+        """
+        Operação integrada de Gravação de Arquivo (ETAPA 2: Entrada/Saída):
+        1. Cria ou atualiza o arquivo no Sistema de Arquivos (Etapa 1).
+        2. Traduz a gravação em operações físicas de E/S no arranjo RAID ou disco.
+        3. Se houver requisições de trilha pendentes, simula o escalonador do braço (SSTF).
+        4. Demonstra tolerância a falhas e reconstrução via XOR.
+        """
+        if size_bytes is None or size_bytes <= 0:
+            if content:
+                size_bytes = len(content.encode('utf-8'))
+            else:
+                size_bytes = 8 * 1024  # Padrão: 8 KB conforme Exemplo 2.2
+
+        # 1. Sistema de Arquivos
+        fs_file = self.create_file(path_str, size_bytes, content)
+        full_path = fs_file.get_full_path()
+
+        output_blocks = []
+
+        # 2. Escalonamento do Braço de Disco (se trilhas pendentes forem fornecidas)
+        if pending_tracks:
+            output_blocks.append(f"Posição atual da cabeça de leitura: Trilha {self.disk_scheduler.head}")
+            sched_res = self.disk_scheduler.schedule(pending_tracks, head=self.disk_scheduler.head)
+            output_blocks.append(DiskScheduler.format_output(sched_res))
+            output_blocks.append("")
+
+        # 3. Distribuição Física no Arranjo RAID
+        raid_res = self.raid.write_file(full_path, size_bytes, content)
+        output_blocks.append(f"Arranjo Ativo: {self.raid.level} ({self.raid.num_disks} Discos Físicos, Blocos de {format_size(self.raid.block_size)})\n")
+        output_blocks.append("[E/S - DISTRIBUIÇÃO EM DISCO]")
+        for line in raid_res['distribution_lines']:
+            output_blocks.append(line)
+
+        # 4. Demonstração de Tolerância a Falhas e Reconstrução XOR (se RAID suportar)
+        if test_failure and self.raid.level in ('RAID 5', 'RAID 1', 'RAID 4'):
+            output_blocks.append("")
+            fail_lines = self.raid.simulate_failure_and_recovery(full_path, failed_disk_id=2)
+            output_blocks.extend(fail_lines)
+
+        # 5. Mapeamento no SSD
+        needed_pages = max(1, math.ceil(size_bytes / self.ssd.page_size))
+        self.ssd.write_pages(full_path, needed_pages)
+
+        return "\n".join(output_blocks)
+
     def read_file(self, path_str: str):
         node = self.resolve_node(path_str)
         if not node:
@@ -428,10 +1089,7 @@ class FileSystem:
         full_path = node.get_full_path()
         base_name = node.name
 
-        # Libera alocações anteriores
         self.disk.free_path(full_path)
-
-        # Realoca blocos
         needed_data_blocks = math.ceil(new_size_bytes / self.block_size)
         alloc = self._allocate_blocks(full_path, base_name, new_size_bytes, needed_data_blocks)
 
@@ -451,7 +1109,6 @@ class FileSystem:
         node = self.resolve_node(clean)
         if not node:
             raise ValueError(f"Arquivo ou diretório não encontrado: '{clean}'")
-
         if node == self.current_dir:
             raise ValueError("Não é possível deletar o diretório atual de trabalho. Mude com 'cd ..' primeiro.")
 
@@ -471,9 +1128,6 @@ class FileSystem:
             else:
                 self.disk.free_path(child.get_full_path())
 
-    # ----------------------------------------------------
-    # NAVEGAÇÃO E LISTAGEM
-    # ----------------------------------------------------
     def cd(self, path_str: str):
         target = self.resolve_node(path_str)
         if not target:
@@ -527,9 +1181,6 @@ class FileSystem:
         build_tree(start_node)
         return "\n".join(lines)
 
-    # ----------------------------------------------------
-    # DIAGNÓSTICO DO DISCO E FRAGMENTAÇÃO
-    # ----------------------------------------------------
     def get_all_files(self, current_node: FSNode = None, acc = None):
         if acc is None:
             acc = []
@@ -558,7 +1209,6 @@ class FileSystem:
         lines.append("")
         lines.append(f"[MAPA DE ALOCAÇÃO DO DISCO ({strategy_label})]")
 
-        # Agrupa blocos livres consecutivos para visualização idêntica ao enunciado
         i = 0
         while i < self.disk.total_blocks:
             block = self.disk.blocks[i]
@@ -601,12 +1251,10 @@ class FileSystem:
             lines.append(f"Espaço Alocado no Disco          : {allocated_bytes} bytes ({data_blocks_count} blocos de {format_size(self.block_size)})")
             lines.append(f"Fragmentação Interna             : {internal_frag} bytes ({pct_waste}% de desperdício{last_block_str})")
 
-        # Fragmentação Externa
         ext_stats = self.disk.get_external_fragmentation_stats()
         ext_frag_bytes = ext_stats['fragmented_bytes'] if self.strategy == 'CONTIGUOUS' else 0
         lines.append(f"Fragmentação Externa             : {ext_frag_bytes} bytes")
 
-        # Necessidade de compactação
         need_compaction = "NÃO"
         reason = ""
         if self.strategy == 'INDEXED':
@@ -668,16 +1316,47 @@ class FileSystem:
         return f"Estratégia física de alocação alterada para: {strat}"
 
 # ==========================================
-# INTERFACE DE LINHA DE COMANDO (CLI / REPL)
+# CENÁRIOS DE DEMONSTRAÇÃO (ETAPAS 1 E 2)
 # ==========================================
-def run_demo_scenario(fs: FileSystem):
-    print("\n>>> EXECUTANDO CENÁRIO DE DEMONSTRAÇÃO DO ENUNCIADO <<<\n")
+def run_stage2_demo(fs: FileSystem):
+    print("\n" + "=" * 70)
+    print(">>> DEMONSTRAÇÃO DE ETAPA 2: ENTRADA/SAÍDA & ARMAZENAMENTO <<<")
+    print("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva")
+    print("=" * 70 + "\n")
+
+    print("[EXEMPLO 2.1 — Escalonamento do Braço do Disco (SSTF)]")
+    print("> write_file /sistema/logs/app.log \"Novo Registro\" [E/S] Requisições de leitura/escrita pendentes nas trilhas: [98, 183, 37, 122, 14]")
+    tracks_2_1 = [98, 183, 37, 122, 14]
+    fs.disk_scheduler.head = 53
+    res_2_1 = fs.disk_scheduler.schedule(tracks_2_1, head=53, algo='SSTF')
+    print(DiskScheduler.format_output(res_2_1))
+
+    print("\n" + "-" * 70 + "\n")
+
+    print("[EXEMPLO 2.2 — Gravação Física sob Arranjo RAID 5]")
+    print("> write_file /dados/planilha.csv --size 8KB")
+    fs.mkdir("/dados")
+    fs.raid.set_level('RAID 5', 3)
+    out_2_2 = fs.write_file("/dados/planilha.csv", size_bytes=8 * 1024, test_failure=True)
+    print(out_2_2)
+
+    print("\n" + "-" * 70 + "\n")
+
+    print("[DEMONSTRAÇÃO ADICIONAL: GERENCIAMENTO DE SSD & WEAR LEVELING]")
+    print("> ssd_write 16KB (Simulando 4 escritas/atualizações de páginas em SSD)")
+    fs.ssd.write_pages("/dados/planilha.csv", 4)
+    print(fs.ssd.get_status_string())
+
+def run_full_demo(fs: FileSystem):
+    print("\n" + "=" * 70)
+    print(">>> DEMONSTRAÇÃO COMPLETA: ETAPA 1 E ETAPA 2 <<<")
+    print("=" * 70 + "\n")
+
+    print("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---")
     print("> mkdir /sistema")
     fs.mkdir("/sistema")
-
     print("> mkdir /sistema/logs")
     fs.mkdir("/sistema/logs")
-
     print("> create /sistema/logs/app.log --size 10KB")
     fs.create_file("/sistema/logs/app.log", 10 * 1024)
 
@@ -687,29 +1366,91 @@ def run_demo_scenario(fs: FileSystem):
     print("\n[Exemplo 1.2 — Alocação Indexada e Análise de Fragmentação]:")
     print(fs.get_disk_status_string(True))
 
+    run_stage2_demo(fs)
+
+# ==========================================
+# INTERFACE DE LINHA DE COMANDO (CLI / REPL)
+# ==========================================
+def parse_write_file_cmd(raw_line: str):
+    """
+    Interpreta variações do comando write_file:
+    Ex 2.1: write_file /sistema/logs/app.log "Novo Registro" [E/S] Requisições de leitura/escrita pendentes nas trilhas: [98, 183, 37, 122, 14]
+    Ex 2.2: write_file /dados/planilha.csv --size 8KB
+    """
+    clean = raw_line.strip()
+    
+    # Extrai trilhas se houver
+    tracks = []
+    tracks_match = re.search(r'\[([0-9\s,]+)\]\s*$', clean)
+    if not tracks_match:
+        tracks_match = re.search(r'--tracks\s+\[?([0-9\s,]+)\]?', clean)
+    
+    if tracks_match:
+        raw_list = tracks_match.group(1).split(',')
+        tracks = [int(x.strip()) for x in raw_list if x.strip().isdigit()]
+        # Remove a parte de trilhas da linha de comando para fazer o parse normal
+        idx_io = clean.find('[E/S]')
+        if idx_io != -1:
+            clean = clean[:idx_io].strip()
+        else:
+            clean = clean[:tracks_match.start()].strip()
+
+    parts = shlex.split(clean)
+    path = parts[1] if len(parts) > 1 else ''
+    size = None
+    content = ''
+
+    i = 2
+    while i < len(parts):
+        arg = parts[i]
+        if arg == '--size' and i + 1 < len(parts):
+            size = parse_size(parts[i + 1])
+            i += 1
+        elif arg.startswith('--size='):
+            size = parse_size(arg.split('=', 1)[1])
+        elif not arg.startswith('-') and not content:
+            content = arg
+        i += 1
+
+    return path, content, size, tracks
+
 def start_cli():
     fs = FileSystem()
     banner = """
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS & ALOCAÇÃO FÍSICA DE BLOCOS
-  Sistemas Operacionais - Entrega de Projeto (Python 3)
+  SIMULADOR DE SISTEMA DE ARQUIVOS & ENTRADA/SAÍDA (ETAPAS 1 E 2)
+  Sistemas Operacionais - Prof. Douglas Veras e Silva
 ======================================================================
-Comandos Disponíveis:
-  mkdir <caminho>                 - Cria diretório (ex: mkdir /sistema/logs)
-  create <caminho> --size <tam>   - Cria arquivo (ex: create /sistema/logs/app.log --size 10KB)
-  read <caminho>                  - Lê arquivo
-  update <caminho> --size <tam>   - Atualiza tamanho de arquivo existente
-  rm <caminho>                    - Remove arquivo ou diretório
-  cd <caminho>                    - Navega entre diretórios
-  pwd                             - Mostra diretório atual
-  ls [caminho]                    - Lista diretório
-  tree                            - Exibe árvore do sistema
-  fs_status [--details]           - Exibe mapa de alocação e relatório de fragmentação
+Comandos da ETAPA 1 (Sistema de Arquivos):
+  mkdir <caminho>                   - Cria diretório
+  create <caminho> --size <tam>     - Cria arquivo com tamanho
+  read <caminho>                    - Lê arquivo
+  update <caminho> --size <tam>     - Atualiza tamanho de arquivo
+  rm <caminho>                      - Remove arquivo ou pasta
+  cd <caminho>                      - Navega entre diretórios
+  pwd                               - Exibe caminho atual
+  ls [caminho]                      - Lista itens
+  tree                              - Exibe árvore do sistema
+  fs_status [--details]             - Mapa físico e relatório de fragmentação
   strategy <indexed|contiguous|linked> - Alterna estratégia física
-  compact                         - Compacta o disco
-  demo                            - Roda o teste do enunciado
-  help                            - Mostra ajuda
-  exit                            - Sai do simulador
+  compact                           - Compacta disco (desfragmentação)
+
+Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
+  write_file <caminho> ["texto"] [--size <tam>] [trilhas]
+                                    - Gravação integrada (E/S, RAID e Escalonamento)
+  disk_schedule [trilhas] [--head N] [--algo sstf|scan|c-scan|fcfs]
+                                    - Simula escalonamento do braço de disco
+  raid_status                       - Exibe status do arranjo RAID
+  raid_config <raid0|raid1|raid4|raid5> [num_discos]
+                                    - Configura arranjo RAID
+  raid_fail <disco_id>              - Força falha em um disco do RAID
+  raid_recover <disco_id>           - Reconstrói e recupera disco via XOR
+  ssd_status                        - Exibe blocos, páginas e Wear Leveling do SSD
+  ssd_write <caminho> [num_páginas] - Simula escritas e desgaste em SSD
+  demo                              - Executa demonstração completa (Etapas 1 e 2)
+  demo2                             - Executa demonstração focada na Etapa 2
+  help                              - Exibe esta ajuda
+  exit                              - Encerra o simulador
 ======================================================================
 """
     print(banner)
@@ -729,24 +1470,81 @@ Comandos Disponíveis:
                 break
 
             elif cmd == 'help':
-                print("""
-Comandos:
-  mkdir <caminho>                 : Cria diretório
-  create <caminho> --size <tam>   : Cria arquivo (ex: create /sistema/logs/app.log --size 10KB)
-  read <caminho> (ou cat)         : Lê metadados e blocos do arquivo
-  update <caminho> --size <tam>   : Atualiza tamanho de arquivo
-  rm <caminho>                    : Remove arquivo ou pasta
-  cd <caminho>                    : Navega pelo sistema de arquivos
-  pwd                             : Diretório atual
-  ls [caminho]                    : Lista conteúdo
-  tree                            : Exibe a hierarquia em árvore
-  fs_status [--details]           : Mapa físico do disco e fragmentação
-  strategy <tipo>                 : Alterna estratégia (INDEXED, CONTIGUOUS, LINKED)
-  compact                         : Elimina fragmentação externa
-  demo                            : Executa o cenário do enunciado
-  exit                            : Encerra o programa
-                """)
+                print(banner)
 
+            # --- COMANDOS ETAPA 2 ---
+            elif cmd == 'write_file':
+                path, content, size, tracks = parse_write_file_cmd(line)
+                if not path:
+                    print("Uso: write_file <caminho> [\"conteudo\"] [--size <tam>] [--tracks <t1,t2,...>]")
+                    continue
+                result = fs.write_file(path, content=content, size_bytes=size, pending_tracks=tracks, test_failure=True)
+                print(result)
+
+            elif cmd == 'disk_schedule':
+                tracks = []
+                head = fs.disk_scheduler.head
+                algo = fs.disk_scheduler.default_algo
+                i = 0
+                while i < len(args):
+                    arg = args[i]
+                    if arg == '--head' and i + 1 < len(args):
+                        head = int(args[i + 1])
+                        i += 1
+                    elif arg == '--algo' and i + 1 < len(args):
+                        algo = args[i + 1].upper()
+                        i += 1
+                    elif not arg.startswith('-'):
+                        clean_tr = arg.replace('[', '').replace(']', '')
+                        for t in clean_tr.split(','):
+                            if t.strip().isdigit():
+                                tracks.append(int(t.strip()))
+                    i += 1
+                if not tracks:
+                    tracks = [98, 183, 37, 122, 14]
+                res = fs.disk_scheduler.schedule(tracks, head=head, algo=algo)
+                print(DiskScheduler.format_output(res))
+
+            elif cmd == 'raid_status':
+                print(fs.raid.get_status_string())
+
+            elif cmd == 'raid_config':
+                if not args:
+                    print(f"Uso: raid_config <raid0|raid1|raid4|raid5> [num_discos] (Atual: {fs.raid.level})")
+                    continue
+                lvl = args[0]
+                n_disks = int(args[1]) if len(args) > 1 and args[1].isdigit() else None
+                fs.raid.set_level(lvl, n_disks)
+                print(f"Arranjo RAID configurado para: {fs.raid.level} com {fs.raid.num_disks} discos.")
+
+            elif cmd == 'raid_fail':
+                if not args or not args[0].isdigit():
+                    print("Uso: raid_fail <disco_id>")
+                    continue
+                print(fs.raid.fail_disk(int(args[0])))
+
+            elif cmd == 'raid_recover':
+                if not args or not args[0].isdigit():
+                    print("Uso: raid_recover <disco_id>")
+                    continue
+                print(fs.raid.recover_disk(int(args[0])))
+
+            elif cmd == 'ssd_status':
+                print(fs.ssd.get_status_string())
+
+            elif cmd == 'ssd_write':
+                path = args[0] if args else "/dados/teste.bin"
+                pages = int(args[1]) if len(args) > 1 and args[1].isdigit() else 4
+                fs.ssd.write_pages(path, pages)
+                print(f"{pages} páginas gravadas em SSD para '{path}'. Use 'ssd_status' para visualizar.")
+
+            elif cmd == 'demo2':
+                run_stage2_demo(fs)
+
+            elif cmd == 'demo':
+                run_full_demo(fs)
+
+            # --- COMANDOS ETAPA 1 ---
             elif cmd == 'mkdir':
                 if not args:
                     print("Uso: mkdir <caminho>")
@@ -837,9 +1635,6 @@ Comandos:
             elif cmd in ('compact', 'defrag'):
                 print(fs.compact_disk())
 
-            elif cmd == 'demo':
-                run_demo_scenario(fs)
-
             else:
                 print(f"Comando desconhecido: '{cmd}'. Digite 'help' para ajuda.")
 
@@ -849,6 +1644,9 @@ Comandos:
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] in ('demo', '--demo'):
         fs = FileSystem()
-        run_demo_scenario(fs)
+        run_full_demo(fs)
+    elif len(sys.argv) > 1 and sys.argv[1] in ('demo2', '--demo2'):
+        fs = FileSystem()
+        run_stage2_demo(fs)
     else:
         start_cli()

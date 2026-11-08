@@ -1,122 +1,109 @@
-# 📋 Guia de Testes do Simulador de Sistema de Arquivos
+# 📋 Guia de Testes do Simulador (Etapas 1 e 2)
 
-Este documento apresenta todas as formas de testar o simulador e validar os requisitos exigidos na atividade (Hierarquia em Árvore, Operações CRUD, Alocação Física de Blocos e Diagnóstico de Fragmentação).
+Este guia orienta a validação de todos os requisitos exigidos pelo Prof. Douglas Veras e Silva para as **Etapas 1 e 2** da disciplina de Sistemas Operacionais.
 
 ---
 
-## ⚡ 1. Teste Rápido (Demonstração do Enunciado)
+## ⚡ 1. Teste Rápido (Demonstração Automática)
 
-Para gerar instantaneamente as saídas idênticas aos **Exemplos 1.1 e 1.2** do enunciado da disciplina:
-
-### Com Node.js:
+### Demonstração dos Requisitos da ETAPA 2 (Exemplos 2.1, 2.2 e SSD):
 ```bash
+# Com Python 3:
+python simulator.py demo2
+
+# Ou com Node.js:
+node simulator.js demo2
+```
+
+### Demonstração Completa (Etapa 1 + Etapa 2):
+```bash
+# Com Python 3:
+python simulator.py demo
+
+# Ou com Node.js:
 node simulator.js demo
 ```
 
-### Com Python 3:
-```bash
-python simulator.py demo
-```
-
 ---
 
-## 🖥️ 2. Teste Interativo Passo a Passo (Manual)
+## 🧪 2. Bateria de Testes Automatizados (Asserts de 100%)
 
-Abra o simulador no terminal:
+Executa a validação de 7 suítes completas de testes unitários e de integração:
 ```bash
-node simulator.js
-```
-*(ou `python simulator.py`)*
+# Com Python 3:
+python test_all.py
 
-Copie e cole a sequência de comandos abaixo para testar cada requisito:
-
-### Passo 2.1 — Criar Estrutura e Exibir Árvore (Exemplo 1.1)
-```text
-mkdir /sistema
-mkdir /sistema/logs
-create /sistema/logs/app.log --size 10KB
-tree
-```
-**Resultado esperado:**
-```text
-[ÁRVORE DO SISTEMA DE ARQUIVOS]
-/
-├── sistema/ [DIR]
-│   └── logs/ [DIR]
-│       └── app.log (10 KB) [ARQ]
-```
-
-### Passo 2.2 — Diagnóstico do Disco e Fragmentação Interna (Exemplo 1.2)
-```text
-fs_status --details
-```
-**Resultado esperado:**
-* Bloco 00: Inode da Raiz `/`
-* Bloco 01: Inode do arquivo `app.log`
-* Blocos 02, 03 e 04: Blocos de dados ocupados (4096B, 4096B e 2048B)
-* Blocos 05..15: Livres
-* Relatório apontando **2048 bytes de Fragmentação Interna (50% de desperdício no Bloco 04)**.
-
-### Passo 2.3 — Testar Operações CRUD Restantes
-```text
-# Ler arquivo (Read)
-read /sistema/logs/app.log
-
-# Atualizar arquivo aumentando o tamanho (Update)
-update /sistema/logs/app.log --size 14KB
-fs_status --details
-
-# Navegação e Caminhos Relativos
-cd /sistema/logs
-pwd
-create relatorio.txt --size 2KB
-cd ..
-pwd
-ls
-
-# Deletar arquivo (Delete)
-rm /sistema/logs/relatorio.txt
-tree
-```
-
-### Passo 2.4 — Demonstrar Fragmentação Externa e Compactação
-Para demonstrar a presença de **Fragmentação Externa** e a **Compactação**:
-```text
-# Alternar para Alocação Contígua
-strategy contiguous
-
-# Criar três arquivos contíguos
-create /arqA.bin --size 4KB
-create /arqB.bin --size 8KB
-create /arqC.bin --size 4KB
-fs_status --details
-
-# Deletar o arquivo do meio (cria um "buraco" de blocos livres isolados)
-rm /arqB.bin
-fs_status --details
-```
-Observe no relatório:
-* `Fragmentação Externa: 8192 bytes`
-* `Necessidade de Compactação: SIM`
-
-Agora execute a compactação para eliminar os buracos:
-```text
-compact
-fs_status --details
-```
-Observe que os arquivos foram reorganizados no início do disco e a necessidade de compactação volta para `NÃO`.
-
----
-
-## 🧪 3. Bateria Completa de Testes Automatizados
-
-Para rodar uma bateria automatizada que valida caminhos relativos, CRUD, alocação contígua e desfragmentação:
-
-```bash
+# Com Node.js:
 node test_all.js
 ```
 
 ---
 
-## 🖱️ 4. No Windows (Execução Rápida)
-Basta dar dois cliques no arquivo `testar.bat` presente na raiz da pasta do projeto. Ele executará a demonstração e exibirá o relatório diretamente no prompt de comando.
+## 🖥️ 3. Teste Interativo Passo a Passo (No Terminal)
+
+Inicie o simulador interativo:
+```bash
+python simulator.py
+# ou: node simulator.js
+```
+
+### Teste do Requisito 1 & 2: Escalonamento do Braço de Disco (Exemplo 2.1)
+Copie e cole:
+```text
+write_file /sistema/logs/app.log "Novo Registro" [E/S] Requisições de leitura/escrita pendentes nas trilhas: [98, 183, 37, 122, 14]
+```
+**Resultado esperado:**
+* Posição da cabeça: Trilha 53
+* Atendimento SSTF: `53 -> 37 -> 14 -> 98 -> 122 -> 183`
+* Deslocamento: `|53-37| + |37-14| + |14-98| + |98-122| + |122-183|`
+* Total de movimento: `16 + 23 + 84 + 24 + 61 = 208 trilhas`
+
+Você também pode comparar com os outros algoritmos de escalonamento:
+```text
+disk_schedule [98, 183, 37, 122, 14] --head 53 --algo scan
+disk_schedule [98, 183, 37, 122, 14] --head 53 --algo c-scan
+disk_schedule [98, 183, 37, 122, 14] --head 53 --algo fcfs
+```
+
+---
+
+### Teste do Requisito 3: Gravação Física e Tolerância a Falhas via RAID 5 (Exemplo 2.2)
+Copie e cole:
+```text
+write_file /dados/planilha.csv --size 8KB
+```
+**Resultado esperado:**
+* Distribuição nos 3 discos físicos (Blocos de 4 KB).
+* Disco 1: Bloco 01 (Part 1).
+* Disco 2: Bloco 02 (Part 2).
+* Disco 3: Bloco de Paridade `XOR(Bloco 01, Bloco 02)`.
+* Falha forçada simulada no Disco 2.
+* Reconstrução automática via XOR do Disco 1 com o Disco 3: `Reconstrução [OK]`.
+
+Para testar falhas e reconstrução manuais:
+```text
+raid_status
+raid_fail 2
+raid_status
+raid_recover 2
+raid_status
+```
+
+---
+
+### Teste do Requisito 2 (Alternativa SSD): Acesso por Páginas e Wear Leveling
+Copie e cole:
+```text
+ssd_status
+ssd_write /dados/planilha.csv 4
+ssd_status
+```
+**Resultado esperado:**
+* Visualização dos blocos físicos e das páginas (`[V] Válida`, `[I] Inválida`, `[L] Livre`).
+* Relatório dos ciclos de apagamento (P/E) e cálculo do desvio de desgaste (Δ Max - Min).
+* Diagnóstico de balanceamento de vida útil pelo algoritmo de Wear Leveling.
+
+---
+
+## 🖱️ 4. No Windows (Execução com 1 Clique)
+Basta dar duplo clique no arquivo `testar.bat` presente na raiz do projeto. Ele executará os testes automatizados e a demonstração completa da Etapa 2 diretamente no prompt de comando.
