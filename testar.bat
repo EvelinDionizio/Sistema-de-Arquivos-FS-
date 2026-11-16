@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 > nul
 echo ======================================================================
-echo   EXECUTANDO TESTE AUTOMATIZADO - SIMULADOR SO (ETAPAS 1 E 2)
+echo   EXECUTANDO TESTE AUTOMATIZADO - SIMULADOR SO (ETAPAS 1, 2 E 3)
 echo ======================================================================
 echo.
 
@@ -10,8 +10,8 @@ if %errorlevel% equ 0 (
     echo [OK] Executando com Python 3...
     python test_all.py
     echo.
-    echo --- Demonstracao do Enunciado (Etapa 2) ---
-    python simulator.py demo2
+    echo --- Demonstracao do Enunciado (Etapa 3: Seguranca e Protecao) ---
+    python simulator.py demo3
     goto fim
 )
 
@@ -20,8 +20,8 @@ if %errorlevel% equ 0 (
     echo [OK] Executando com Node.js...
     node test_all.js
     echo.
-    echo --- Demonstracao do Enunciado (Etapa 2) ---
-    node simulator.js demo2
+    echo --- Demonstracao do Enunciado (Etapa 3: Seguranca e Protecao) ---
+    node simulator.js demo3
     goto fim
 )
 

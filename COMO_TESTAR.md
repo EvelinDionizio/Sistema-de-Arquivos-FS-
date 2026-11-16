@@ -1,12 +1,21 @@
-# 📋 Guia de Testes do Simulador (Etapas 1 e 2)
+# 📋 Guia de Testes do Simulador (Etapas 1, 2 e 3)
 
-Este guia orienta a validação de todos os requisitos exigidos pelo Prof. Douglas Veras e Silva para as **Etapas 1 e 2** da disciplina de Sistemas Operacionais.
+Este guia orienta a validação de todos os requisitos exigidos pelo Prof. Douglas Veras e Silva para as **Etapas 1, 2 e 3** da disciplina de Sistemas Operacionais.
 
 ---
 
 ## ⚡ 1. Teste Rápido (Demonstração Automática)
 
-### Demonstração dos Requisitos da ETAPA 2 (Exemplos 2.1, 2.2 e SSD):
+### Demonstração dos Requisitos da ETAPA 3 (Segurança, ACL, Criptografia e Antivírus):
+```bash
+# Com Python 3:
+python simulator.py demo3
+
+# Ou com Node.js:
+node simulator.js demo3
+```
+
+### Demonstração dos Requisitos da ETAPA 2 (E/S, Escalonamento SSTF, RAID 5 e SSD):
 ```bash
 # Com Python 3:
 python simulator.py demo2
@@ -15,7 +24,7 @@ python simulator.py demo2
 node simulator.js demo2
 ```
 
-### Demonstração Completa (Etapa 1 + Etapa 2):
+### Demonstração Completa (Etapas 1, 2 e 3):
 ```bash
 # Com Python 3:
 python simulator.py demo
@@ -28,7 +37,7 @@ node simulator.js demo
 
 ## 🧪 2. Bateria de Testes Automatizados (Asserts de 100%)
 
-Executa a validação de 7 suítes completas de testes unitários e de integração:
+Executa a validação de 13 suítes completas de testes unitários e de integração (Etapas 1, 2 e 3):
 ```bash
 # Com Python 3:
 python test_all.py
@@ -47,63 +56,96 @@ python simulator.py
 # ou: node simulator.js
 ```
 
-### Teste do Requisito 1 & 2: Escalonamento do Braço de Disco (Exemplo 2.1)
-Copie e cole:
+### Teste do Requisito 1, 2 e 3 da Etapa 3: Autenticação e Matriz/ACL (Exemplo 3.1)
+1. Conecte-se como o usuário `carlos`:
+```text
+login --user carlos
+```
+*Senha padrão: `senha123`*
+
+2. Verifique sua identidade e modo de operação:
+```text
+whoami
+```
+*Saída: `Usuário: 'carlos' | Grupo: 'devs' | Modo: MODO_USUARIO`*
+
+3. Tente ler o arquivo restrito do sistema operacional:
+```text
+read_file /sistema/config.sys
+```
+*Saída esperada (Bloqueio estrito com relatório da ACL):*
+```text
+[SISTEMA DE SEGURANÇA - VERIFICAÇÃO DE ACL]
+Objeto      : /sistema/config.sys
+Proprietário: root (Grupo: admin)
+Permissões  : rwxr-x--- (750)
+Ação Pedida : LEITURA por 'carlos' (Grupo: devs)
+
+[NEGADO]: O usuário 'carlos' não possui permissão de leitura no objeto '/sistema/config.sys'.
+Tentativa não autorizada registrada nos logs do sistema.
+```
+
+4. Tente executar uma operação crítica de kernel enquanto em `MODO_USUARIO`:
+```text
+compact
+```
+*Saída esperada:*
+```text
+[NEGADO]: Operação crítica 'compact_disk' requer privilégios elevados (Modo Kernel / Superusuário/Root).
+Tentativa não autorizada registrada nos logs do sistema.
+```
+
+---
+
+### Teste do Requisito 4 e 5 da Etapa 3: Criptografia e Anti-Vírus Simulado (Exemplo 3.2)
+1. Criptografe um arquivo confidencial:
+```text
+encrypt_file /home/carlos/segredo.txt --key "MinhaChave123"
+```
+*Saída esperada:*
+```text
+Arquivo '/home/carlos/segredo.txt' criptografado com sucesso.
+Conteúdo gravado nos blocos físicos: "0xA52741B... (Encrypted Ciphertext)"
+```
+
+2. Execute a varredura do antivírus no sistema:
+```text
+antivirus_scan /
+```
+*Saída esperada:*
+```text
+[MÓDULO DE SEGURANÇA - VARREDURA DE INTEGRIDADE]
+Analisando 3 arquivos em busca de assinaturas maliciosas e hashes corrompidos...
+- /sistema/config.sys      : [OK - Íntegro]
+- /sistema/logs/app.log    : [ALERTA] Hash do bloco difere do registro oficial!
+Resultado: Possível modificação direta não autorizada no bloco do disco.
+- /home/carlos/segredo.txt : [OK - Criptografado e Íntegro]
+```
+
+3. Descriptografe o arquivo e verifique a restauração íntegra:
+```text
+decrypt_file /home/carlos/segredo.txt --key "MinhaChave123"
+```
+
+4. Consulte a trilha de auditoria e eventos registrados:
+```text
+audit_log
+```
+
+---
+
+### Teste dos Requisitos da Etapa 2: Escalonamento de Disco e RAID 5
+1. Escalonamento SSTF integrado:
 ```text
 write_file /sistema/logs/app.log "Novo Registro" [E/S] Requisições de leitura/escrita pendentes nas trilhas: [98, 183, 37, 122, 14]
 ```
-**Resultado esperado:**
-* Posição da cabeça: Trilha 53
-* Atendimento SSTF: `53 -> 37 -> 14 -> 98 -> 122 -> 183`
-* Deslocamento: `|53-37| + |37-14| + |14-98| + |98-122| + |122-183|`
-* Total de movimento: `16 + 23 + 84 + 24 + 61 = 208 trilhas`
-
-Você também pode comparar com os outros algoritmos de escalonamento:
-```text
-disk_schedule [98, 183, 37, 122, 14] --head 53 --algo scan
-disk_schedule [98, 183, 37, 122, 14] --head 53 --algo c-scan
-disk_schedule [98, 183, 37, 122, 14] --head 53 --algo fcfs
-```
-
----
-
-### Teste do Requisito 3: Gravação Física e Tolerância a Falhas via RAID 5 (Exemplo 2.2)
-Copie e cole:
+2. Gravação e tolerância a falhas via RAID 5 com XOR:
 ```text
 write_file /dados/planilha.csv --size 8KB
 ```
-**Resultado esperado:**
-* Distribuição nos 3 discos físicos (Blocos de 4 KB).
-* Disco 1: Bloco 01 (Part 1).
-* Disco 2: Bloco 02 (Part 2).
-* Disco 3: Bloco de Paridade `XOR(Bloco 01, Bloco 02)`.
-* Falha forçada simulada no Disco 2.
-* Reconstrução automática via XOR do Disco 1 com o Disco 3: `Reconstrução [OK]`.
-
-Para testar falhas e reconstrução manuais:
-```text
-raid_status
-raid_fail 2
-raid_status
-raid_recover 2
-raid_status
-```
-
----
-
-### Teste do Requisito 2 (Alternativa SSD): Acesso por Páginas e Wear Leveling
-Copie e cole:
+3. Gerenciamento e Wear Leveling de SSD:
 ```text
 ssd_status
 ssd_write /dados/planilha.csv 4
 ssd_status
 ```
-**Resultado esperado:**
-* Visualização dos blocos físicos e das páginas (`[V] Válida`, `[I] Inválida`, `[L] Livre`).
-* Relatório dos ciclos de apagamento (P/E) e cálculo do desvio de desgaste (Δ Max - Min).
-* Diagnóstico de balanceamento de vida útil pelo algoritmo de Wear Leveling.
-
----
-
-## 🖱️ 4. No Windows (Execução com 1 Clique)
-Basta dar duplo clique no arquivo `testar.bat` presente na raiz do projeto. Ele executará os testes automatizados e a demonstração completa da Etapa 2 diretamente no prompt de comando.

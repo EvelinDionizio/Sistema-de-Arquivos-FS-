@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SIMULADOR DE SISTEMA DE ARQUIVOS E ENTRADA/SAÍDA (ETAPAS 1 E 2)
+ * SIMULADOR DE SISTEMA DE ARQUIVOS, ENTRADA/SAÍDA & SEGURANÇA (ETAPAS 1, 2 E 3)
  * Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva
  * 
  * Funcionalidades da ETAPA 1 (Sistema de Arquivos):
@@ -14,9 +14,17 @@
  * 2. Escalonamento do Braço de Disco (SSTF, SCAN, C-SCAN, FCFS)
  * 3. Gerenciamento de SSDs e Desgaste de Células (Wear Leveling, FTL e Páginas/Blocos)
  * 4. Redundância e Tolerância a Falhas via RAID (RAID 0, RAID 1, RAID 4, RAID 5 com cálculo real de XOR)
+ * 
+ * Funcionalidades da ETAPA 3 (Segurança e Proteção):
+ * 1. Privilégios e Modos de Execução (Modo Usuário vs Modo Kernel / Superusuário/Root)
+ * 2. Gerenciamento de Identidade e Autenticação (Cadastro de Usuários/Grupos com Hashing Seguro SHA-256 e Salt)
+ * 3. Controle de Acesso ao Sistema de Arquivos (Matriz de Acesso / ACL com permissões rwx para Proprietário, Grupo e Outros)
+ * 4. Criptografia e Proteção de Dados em Repouso (Criptografia do conteúdo nos blocos físicos antes da gravação)
+ * 5. Mecanismos de Integridade e Anti-Vírus Simulado (Varredura de blocos, verificação de hashes oficiais e detecção de assinaturas maliciosas)
  */
 
 const readline = require('readline');
+const crypto = require('crypto');
 
 // ==========================================
 // UTILITÁRIOS DE TAMANHO E FORMATAÇÃO
@@ -49,6 +57,56 @@ function formatSize(bytes) {
 }
 
 // ==========================================
+// UTILITÁRIOS DE SEGURANÇA E CRIPTOGRAFIA (ETAPA 3)
+// ==========================================
+function octalToSymbolic(octalStr) {
+    const clean = String(octalStr).padStart(3, '0').slice(-3);
+    const mapping = {
+        '0': '---', '1': '--x', '2': '-w-', '3': '-wx',
+        '4': 'r--', '5': 'r-x', '6': 'rw-', '7': 'rwx'
+    };
+    return clean.split('').map(ch => mapping[ch] || '---').join('');
+}
+
+function symbolicToOctal(symStr) {
+    const sym = symStr.trim();
+    if (sym.length !== 9) return '644';
+    let octal = '';
+    for (let i = 0; i < 9; i += 3) {
+        const chunk = sym.slice(i, i + 3);
+        let val = 0;
+        if (chunk[0] === 'r') val += 4;
+        if (chunk[1] === 'w') val += 2;
+        if (chunk[2] === 'x') val += 1;
+        octal += val.toString();
+    }
+    return octal;
+}
+
+function deriveKeystream(key, length) {
+    const masterKey = crypto.createHash('sha256').update(key).digest();
+    const chunks = [];
+    let curLen = 0;
+    let counter = 0;
+    while (curLen < length) {
+        const hmac = crypto.createHmac('sha256', masterKey).update(`CTR:${counter}`).digest();
+        chunks.push(hmac);
+        curLen += hmac.length;
+        counter++;
+    }
+    return Buffer.concat(chunks).subarray(0, length);
+}
+
+function cipherEncryptDecrypt(dataBuffer, key) {
+    const keystream = deriveKeystream(key, dataBuffer.length);
+    const result = Buffer.alloc(dataBuffer.length);
+    for (let i = 0; i < dataBuffer.length; i++) {
+        result[i] = dataBuffer[i] ^ keystream[i];
+    }
+    return result;
+}
+
+// ==========================================
 // CAMADA FÍSICA DO DISCO TRADICIONAL (ETAPA 1)
 // ==========================================
 class DiskBlock {
@@ -61,6 +119,12 @@ class DiskBlock {
         this.blockIndex = null;
         this.details = '';
         this.nextBlock = null;
+        this.rawData = '';
+    }
+
+    computeHash() {
+        const payload = `${this.id}:${this.type}:${this.tag}:${this.filePath}:${this.occupiedBytes}:${this.rawData}`;
+        return crypto.createHash('sha256').update(payload).digest('hex');
     }
 
     setFree() {
@@ -71,6 +135,7 @@ class DiskBlock {
         this.blockIndex = null;
         this.details = '';
         this.nextBlock = null;
+        this.rawData = '';
     }
 }
 
@@ -743,10 +808,85 @@ class SSDManager {
 }
 
 // ==========================================
-// CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1 E 2)
+// CAMADA DE SEGURANÇA E PROTEÇÃO (ETAPA 3)
+// ==========================================
+class User {
+    constructor(username, salt, passwordHash, group, mode = 'MODO_USUARIO', uid = 1000) {
+        this.username = username;
+        this.salt = salt;
+        this.passwordHash = passwordHash;
+        this.group = group;
+        this.mode = mode; // 'MODO_KERNEL' | 'MODO_USUARIO'
+        this.uid = uid;
+    }
+}
+
+class UserManager {
+    constructor() {
+        this.users = new Map();
+        this.groups = new Map([['admin', 0], ['devs', 100], ['users', 101]]);
+        this.nextUid = 1000;
+        this._initDefaultUsers();
+    }
+
+    _hash(password, salt) {
+        return crypto.createHash('sha256').update(salt + password).digest('hex');
+    }
+
+    _initDefaultUsers() {
+        this.addUser('root', 'root123', 'admin', 'MODO_KERNEL', 0);
+        this.addUser('carlos', 'senha123', 'devs', 'MODO_USUARIO', 1000);
+        this.addUser('maria', 'maria123', 'devs', 'MODO_USUARIO', 1001);
+        this.addUser('joao', 'joao123', 'users', 'MODO_USUARIO', 1002);
+    }
+
+    addUser(username, password, group = 'users', mode = 'MODO_USUARIO', uid = null) {
+        const cleanUser = username.trim().toLowerCase();
+        if (this.users.has(cleanUser)) {
+            throw new Error(`Usuário '${cleanUser}' já existe.`);
+        }
+        const cleanGroup = group.trim().toLowerCase();
+        if (!this.groups.has(cleanGroup)) {
+            this.groups.set(cleanGroup, this.groups.size + 100);
+        }
+        const salt = crypto.randomBytes(8).toString('hex');
+        const pwdHash = this._hash(password, salt);
+        const finalUid = uid !== null ? uid : this.nextUid++;
+        const user = new User(cleanUser, salt, pwdHash, cleanGroup, mode, finalUid);
+        this.users.set(cleanUser, user);
+        return user;
+    }
+
+    addGroup(groupName) {
+        const cleanG = groupName.trim().toLowerCase();
+        if (this.groups.has(cleanG)) {
+            throw new Error(`Grupo '${cleanG}' já existe.`);
+        }
+        const gid = this.groups.size + 100;
+        this.groups.set(cleanG, gid);
+        return gid;
+    }
+
+    authenticate(username, password) {
+        const cleanUser = username.trim().toLowerCase();
+        const user = this.users.get(cleanUser);
+        if (!user) return null;
+        if (this._hash(password, user.salt) === user.passwordHash) {
+            return user;
+        }
+        return null;
+    }
+
+    getUser(username) {
+        return this.users.get(username.trim().toLowerCase()) || null;
+    }
+}
+
+// ==========================================
+// CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2 E 3)
 // ==========================================
 class FSNode {
-    constructor(name, isDirectory = false, parent = null) {
+    constructor(name, isDirectory = false, parent = null, owner = 'root', group = 'admin', permissions = null) {
         this.name = name;
         this.isDirectory = isDirectory;
         this.parent = parent;
@@ -757,6 +897,34 @@ class FSNode {
         this.createdAt = new Date();
         this.updatedAt = new Date();
         this.content = isDirectory ? null : '';
+
+        // Atributos de Segurança e Controle de Acesso (ETAPA 3)
+        this.owner = owner;
+        this.group = group;
+        if (permissions) {
+            this.setPermissions(permissions);
+        } else {
+            this.permissionsOctal = isDirectory ? '755' : '644';
+            this.permissionsSymbolic = octalToSymbolic(this.permissionsOctal);
+        }
+
+        this.encrypted = false;
+        this.encryptionKeyHash = null;
+        this.rawPlaintext = null;
+        this.blockHashes = {};
+    }
+
+    setPermissions(perms) {
+        const permsStr = String(perms).trim();
+        if (permsStr.length === 3 && /^[0-7]{3}$/.test(permsStr)) {
+            this.permissionsOctal = permsStr;
+            this.permissionsSymbolic = octalToSymbolic(permsStr);
+        } else if (permsStr.length === 9 && /^[rwx-]{9}$/.test(permsStr)) {
+            this.permissionsSymbolic = permsStr;
+            this.permissionsOctal = symbolicToOctal(permsStr);
+        } else {
+            throw new Error(`Permissões inválidas: '${perms}'. Use formato octal (ex: '750') ou simbólico (ex: 'rwxr-x---').`);
+        }
     }
 
     getFullPath() {
@@ -778,13 +946,18 @@ class FileSystem {
         this.strategy = strategy.toUpperCase();
 
         this.disk = new SimulatedDisk(this.totalBlocks, this.blockSize);
-        this.root = new FSNode('/', true, null);
+        this.root = new FSNode('/', true, null, 'root', 'admin', '755');
         this.currentDir = this.root;
 
         // Componentes de E/S (Etapa 2)
         this.diskScheduler = new DiskScheduler(53, 200, 'SSTF');
         this.raid = new RAIDArray('RAID 5', 3, this.blockSize);
         this.ssd = new SSDManager(8, 4, this.blockSize);
+
+        // Componentes de Segurança e Proteção (Etapa 3)
+        this.userManager = new UserManager();
+        this.currentUser = this.userManager.getUser('root');
+        this.securityLogs = [];
 
         this._allocateRootInode();
     }
@@ -795,8 +968,10 @@ class FileSystem {
         rootBlock.tag = '[INODE_RAIZ]';
         rootBlock.filePath = '/';
         rootBlock.occupiedBytes = 0;
+        rootBlock.rawData = 'INODE_ROOT';
         rootBlock.details = "Diretório '/'";
         this.root.inodeBlock = 0;
+        this.root.blockHashes[0] = rootBlock.computeHash();
     }
 
     resolveNode(pathStr) {
@@ -850,11 +1025,26 @@ class FileSystem {
         if (!resolved) return this._mkdirRecursive(pathStr);
 
         const { parentNode, baseName } = resolved;
+        if (parentNode) {
+            const { allowed, report } = this.checkPermission(parentNode, 'ESCRITA');
+            if (!allowed) {
+                const err = new Error(report);
+                err.name = 'PermissionError';
+                throw err;
+            }
+        }
+
         if (parentNode.children.has(baseName)) {
             throw new Error(`Diretório ou arquivo '${baseName}' já existe.`);
         }
 
-        const newDir = new FSNode(baseName, true, parentNode);
+        const newDir = new FSNode(
+            baseName,
+            true,
+            parentNode,
+            this.currentUser ? this.currentUser.username : 'root',
+            this.currentUser ? this.currentUser.group : 'admin'
+        );
         parentNode.children.set(baseName, newDir);
         return newDir;
     }
@@ -872,7 +1062,19 @@ class FileSystem {
             }
             if (!curr.isDirectory) throw new Error(`Caminho inválido: '${curr.name}' não é um diretório.`);
             if (!curr.children.has(part)) {
-                const newDir = new FSNode(part, true, curr);
+                const { allowed, report } = this.checkPermission(curr, 'ESCRITA');
+                if (!allowed) {
+                    const err = new Error(report);
+                    err.name = 'PermissionError';
+                    throw err;
+                }
+                const newDir = new FSNode(
+                    part,
+                    true,
+                    curr,
+                    this.currentUser ? this.currentUser.username : 'root',
+                    this.currentUser ? this.currentUser.group : 'admin'
+                );
                 curr.children.set(part, newDir);
                 curr = newDir;
             } else {
@@ -904,6 +1106,7 @@ class FileSystem {
             inodeBlock.tag = `[INODE_${this._formatInodeTag(baseName)}]`;
             inodeBlock.filePath = fullPath;
             inodeBlock.occupiedBytes = 0;
+            inodeBlock.rawData = `INODE:${fullPath}`;
             inodeBlock.details = `Arquivo '${fullPath}'`;
 
             let remaining = sizeBytes;
@@ -917,6 +1120,7 @@ class FileSystem {
                 b.filePath = fullPath;
                 b.blockIndex = idx + 1;
                 b.occupiedBytes = bytesInBlock;
+                b.rawData = `DATA:${fullPath}:${idx + 1}:${bytesInBlock}`;
                 b.details = `'${fullPath}' (Bloco ${idx + 1} - ${bytesInBlock} bytes ocupados)`;
             });
 
@@ -942,6 +1146,7 @@ class FileSystem {
                 b.filePath = fullPath;
                 b.blockIndex = idx + 1;
                 b.occupiedBytes = bytesInBlock;
+                b.rawData = `CONTIGUOUS:${fullPath}:${idx + 1}:${bytesInBlock}`;
                 b.details = `'${fullPath}' (Bloco ${idx + 1} - ${bytesInBlock} bytes ocupados)`;
             });
 
@@ -963,6 +1168,7 @@ class FileSystem {
                 b.blockIndex = idx + 1;
                 b.occupiedBytes = bytesInBlock;
                 b.nextBlock = nextId;
+                b.rawData = `LINKED:${fullPath}:${idx + 1}:${bytesInBlock}`;
                 const nextStr = nextId !== null ? `Bloco ${String(nextId).padStart(2, '0')}` : "FIM";
                 b.details = `'${fullPath}' (Bloco ${idx + 1} - ${bytesInBlock} bytes ocupados, Próximo: ${nextStr})`;
             });
@@ -982,6 +1188,15 @@ class FileSystem {
         }
 
         const { parentNode, baseName } = resolved;
+        if (parentNode) {
+            const { allowed, report } = this.checkPermission(parentNode, 'ESCRITA');
+            if (!allowed) {
+                const err = new Error(report);
+                err.name = 'PermissionError';
+                throw err;
+            }
+        }
+
         if (parentNode.children.has(baseName)) {
             return this.updateFile(pathStr, sizeBytes, content);
         }
@@ -992,11 +1207,24 @@ class FileSystem {
 
         const alloc = this._allocateBlocks(fullPath, baseName, sizeBytes, neededDataBlocks);
 
-        const newFile = new FSNode(baseName, false, parentNode);
+        const newFile = new FSNode(
+            baseName,
+            false,
+            parentNode,
+            this.currentUser ? this.currentUser.username : 'root',
+            this.currentUser ? this.currentUser.group : 'admin'
+        );
         newFile.size = sizeBytes;
         newFile.content = content || `[Dados de ${baseName} (${formatSize(sizeBytes)})]`;
         newFile.inodeBlock = alloc.inodeBlock;
         newFile.dataBlocks = alloc.dataBlocks;
+
+        newFile.dataBlocks.forEach(bId => {
+            newFile.blockHashes[bId] = this.disk.blocks[bId].computeHash();
+        });
+        if (newFile.inodeBlock !== null) {
+            newFile.blockHashes[newFile.inodeBlock] = this.disk.blocks[newFile.inodeBlock].computeHash();
+        }
 
         parentNode.children.set(baseName, newFile);
         return newFile;
@@ -1038,7 +1266,15 @@ class FileSystem {
     readFile(pathStr) {
         const node = this.resolveNode(pathStr);
         if (!node) throw new Error(`Arquivo não encontrado: '${pathStr}'`);
-        if (node.isDirectory) throw new Error(`'${pathStr}' é um diretório.`);
+        if (node.isDirectory) throw new Error(`'${pathStr}' é um diretório. Use 'ls' para listar seu conteúdo.`);
+
+        const { allowed, report } = this.checkPermission(node, 'LEITURA');
+        if (!allowed) {
+            const err = new Error(report);
+            err.name = 'PermissionError';
+            throw err;
+        }
+
         return {
             name: node.name,
             path: node.getFullPath(),
@@ -1048,7 +1284,13 @@ class FileSystem {
             dataBlocks: node.dataBlocks,
             content: node.content,
             createdAt: node.createdAt,
-            updatedAt: node.updatedAt
+            updatedAt: node.updatedAt,
+            owner: node.owner,
+            group: node.group,
+            permissions: node.permissionsSymbolic,
+            permissionsOctal: node.permissionsOctal,
+            encrypted: node.encrypted,
+            aclReport: report
         };
     }
 
@@ -1056,6 +1298,13 @@ class FileSystem {
         const node = this.resolveNode(pathStr);
         if (!node) throw new Error(`Arquivo não encontrado: '${pathStr}'`);
         if (node.isDirectory) throw new Error(`'${pathStr}' é um diretório.`);
+
+        const { allowed, report } = this.checkPermission(node, 'ESCRITA');
+        if (!allowed) {
+            const err = new Error(report);
+            err.name = 'PermissionError';
+            throw err;
+        }
 
         const fullPath = node.getFullPath();
         const baseName = node.name;
@@ -1069,6 +1318,14 @@ class FileSystem {
         node.dataBlocks = alloc.dataBlocks;
         node.updatedAt = new Date();
         if (newContent !== null) node.content = newContent;
+
+        node.dataBlocks.forEach(bId => {
+            node.blockHashes[bId] = this.disk.blocks[bId].computeHash();
+        });
+        if (node.inodeBlock !== null) {
+            node.blockHashes[node.inodeBlock] = this.disk.blocks[node.inodeBlock].computeHash();
+        }
+
         return node;
     }
 
@@ -1078,7 +1335,16 @@ class FileSystem {
 
         const node = this.resolveNode(clean);
         if (!node) throw new Error(`Arquivo ou diretório não encontrado: '${clean}'`);
-        if (node === this.currentDir) throw new Error("Não é possível deletar o diretório atual de trabalho.");
+        if (node === this.currentDir) throw new Error("Não é possível deletar o diretório atual de trabalho. Mude com 'cd ..' primeiro.");
+
+        if (node.parent) {
+            const { allowed, report } = this.checkPermission(node.parent, 'ESCRITA');
+            if (!allowed) {
+                const err = new Error(report);
+                err.name = 'PermissionError';
+                throw err;
+            }
+        }
 
         const fullPath = node.getFullPath();
         if (node.isDirectory) {
@@ -1105,6 +1371,14 @@ class FileSystem {
         const target = this.resolveNode(pathStr);
         if (!target) throw new Error(`Diretório não encontrado: '${pathStr}'`);
         if (!target.isDirectory) throw new Error(`'${pathStr}' não é um diretório.`);
+
+        const { allowed, report } = this.checkPermission(target, 'EXECUÇÃO');
+        if (!allowed) {
+            const err = new Error(report);
+            err.name = 'PermissionError';
+            throw err;
+        }
+
         this.currentDir = target;
         return this.currentDir.getFullPath();
     }
@@ -1255,6 +1529,7 @@ class FileSystem {
     }
 
     compactDisk() {
+        this.requireKernelMode('compact_disk');
         if (this.strategy !== 'CONTIGUOUS') {
             return "Compactação é aplicável principalmente na alocação CONTÍGUA para eliminar fragmentação externa.";
         }
@@ -1288,7 +1563,9 @@ class FileSystem {
                 blk.filePath = f.getFullPath();
                 blk.blockIndex = b + 1;
                 blk.occupiedBytes = bytesInBlock;
+                blk.rawData = `CONTIGUOUS:${f.getFullPath()}:${b + 1}:${bytesInBlock}`;
                 blk.details = `'${f.getFullPath()}' (Bloco ${b + 1} - ${bytesInBlock} bytes ocupados)`;
+                f.blockHashes[bId] = blk.computeHash();
             }
         }
 
@@ -1296,12 +1573,437 @@ class FileSystem {
     }
 
     setStrategy(strategyName) {
+        this.requireKernelMode('set_strategy');
         const strat = strategyName.toUpperCase();
         if (!['INDEXED', 'CONTIGUOUS', 'LINKED'].includes(strat)) {
             throw new Error("Estratégia inválida. Escolha: INDEXED, CONTIGUOUS, LINKED.");
         }
         this.strategy = strat;
         return `Estratégia física de alocação alterada para: ${strat}`;
+    }
+
+    // ==========================================
+    // MÉTODOS DE SEGURANÇA E PROTEÇÃO (ETAPA 3)
+    // ==========================================
+    logSecurityEvent(message) {
+        const entry = {
+            timestamp: new Date(),
+            user: this.currentUser ? this.currentUser.username : 'sistema',
+            group: this.currentUser ? this.currentUser.group : 'admin',
+            mode: this.currentUser ? this.currentUser.mode : 'MODO_KERNEL',
+            message: message
+        };
+        this.securityLogs.push(entry);
+    }
+
+    requireKernelMode(operationName) {
+        if (this.currentUser.mode !== 'MODO_KERNEL') {
+            const msg = `[NEGADO]: Operação crítica '${operationName}' requer privilégios elevados (Modo Kernel / Superusuário/Root).\n` +
+                        `Tentativa não autorizada registrada nos logs do sistema.`;
+            this.logSecurityEvent(`[VIOLAÇÃO DE PRIVILÉGIO] Operação crítica '${operationName}' rejeitada para '${this.currentUser.username}' em ${this.currentUser.mode}.`);
+            const err = new Error(msg);
+            err.name = 'PermissionError';
+            throw err;
+        }
+    }
+
+    checkPermission(node, action) {
+        const act = action.toUpperCase();
+        const actCharMap = { 'LEITURA': 'r', 'ESCRITA': 'w', 'EXECUÇÃO': 'x', 'EXECUCAO': 'x' };
+        const actChar = actCharMap[act] || 'r';
+        const actNameMap = { 'LEITURA': 'leitura', 'ESCRITA': 'escrita', 'EXECUÇÃO': 'execução', 'EXECUCAO': 'execução' };
+        const actName = actNameMap[act] || act.toLowerCase();
+
+        const user = this.currentUser;
+        const objPath = node.getFullPath();
+        const permsSym = node.permissionsSymbolic;
+        const permsOct = node.permissionsOctal;
+
+        const reportHeader = `[SISTEMA DE SEGURANÇA - VERIFICAÇÃO DE ACL]\n` +
+            `Objeto      : ${objPath}\n` +
+            `Proprietário: ${node.owner} (Grupo: ${node.group})\n` +
+            `Permissões  : ${permsSym} (${permsOct})\n` +
+            `Ação Pedida : ${act} por '${user.username}' (Grupo: ${user.group})\n`;
+
+        if (user.mode === 'MODO_KERNEL' || user.username === 'root') {
+            return {
+                allowed: true,
+                report: reportHeader + `\n[PERMITIDO]: Acesso concedido via privilégios de Superusuário (Modo Kernel).`
+            };
+        }
+
+        let allowed = false;
+        if (user.username === node.owner) {
+            const ownerBits = permsSym.slice(0, 3);
+            allowed = ownerBits.includes(actChar);
+        } else if (user.group === node.group) {
+            const groupBits = permsSym.slice(3, 6);
+            allowed = groupBits.includes(actChar);
+        } else {
+            const otherBits = permsSym.slice(6, 9);
+            allowed = otherBits.includes(actChar);
+        }
+
+        if (allowed) {
+            return {
+                allowed: true,
+                report: reportHeader + `\n[PERMITIDO]: O usuário '${user.username}' possui permissão de ${actName} no objeto '${objPath}'.`
+            };
+        } else {
+            const denialMsg = `\n[NEGADO]: O usuário '${user.username}' não possui permissão de ${actName} no objeto '${objPath}'.\n` +
+                `Tentativa não autorizada registrada nos logs do sistema.`;
+            this.logSecurityEvent(`[FALHA ACL] Ação '${act}' NEGADA para '${user.username}' (Grupo: ${user.group}) no objeto '${objPath}'`);
+            return {
+                allowed: false,
+                report: reportHeader + denialMsg
+            };
+        }
+    }
+
+    login(username, password) {
+        const user = this.userManager.authenticate(username, password);
+        if (!user) {
+            this.logSecurityEvent(`[FALHA DE AUTENTICAÇÃO] Tentativa de login falha para usuário '${username}'`);
+            const err = new Error(`[FALHA DE AUTENTICAÇÃO]: Senha incorreta ou usuário '${username}' inexistente.`);
+            err.name = 'PermissionError';
+            throw err;
+        }
+        this.currentUser = user;
+        this.logSecurityEvent(`[LOGIN SUCESSO] Usuário '${user.username}' logado com sucesso (Modo: ${user.mode}).`);
+        return `Autenticado com sucesso. Usuário: '${user.username}' | Grupo: '${user.group}' | Modo: ${user.mode}`;
+    }
+
+    logout() {
+        const prevUser = this.currentUser.username;
+        this.currentUser = this.userManager.getUser('root');
+        this.logSecurityEvent(`[LOGOUT] Usuário '${prevUser}' desconectado. Modo retornado para Kernel/Root.`);
+        return `Usuário '${prevUser}' desconectado. Sessão retornada para root (MODO_KERNEL).`;
+    }
+
+    whoami() {
+        return `Usuário: '${this.currentUser.username}' | Grupo: '${this.currentUser.group}' | Modo: ${this.currentUser.mode}`;
+    }
+
+    useradd(username, password, group = 'users', mode = 'MODO_USUARIO') {
+        this.requireKernelMode('useradd');
+        const newU = this.userManager.addUser(username, password, group, mode);
+        if (!this.resolveNode('/home')) {
+            this.mkdir('/home');
+        }
+        const homePath = `/home/${newU.username}`;
+        if (!this.resolveNode(homePath)) {
+            const hNode = this.mkdir(homePath);
+            hNode.owner = newU.username;
+            hNode.group = newU.group;
+            hNode.setPermissions('750');
+        }
+        this.logSecurityEvent(`[USERADD] Novo usuário '${newU.username}' cadastrado com hash SHA-256 no grupo '${newU.group}'.`);
+        return `Usuário '${newU.username}' (UID: ${newU.uid}) criado com sucesso no grupo '${newU.group}'.`;
+    }
+
+    groupadd(groupName) {
+        this.requireKernelMode('groupadd');
+        const gid = this.userManager.addGroup(groupName);
+        this.logSecurityEvent(`[GROUPADD] Novo grupo '${groupName}' cadastrado (GID: ${gid}).`);
+        return `Grupo '${groupName}' (GID: ${gid}) criado com sucesso.`;
+    }
+
+    getUsersStatusString() {
+        const lines = ["[GERENCIAMENTO DE IDENTIDADE - TABELA DE USUÁRIOS E HASHES]"];
+        lines.push(`${'UID'.padEnd(6)} ${'USUÁRIO'.padEnd(12)} ${'GRUPO'.padEnd(10)} ${'MODO'.padEnd(14)} ${'SALT'.padEnd(18)} HASH SHA-256 (PREFIXO)`);
+        lines.push("-".repeat(75));
+        for (const u of this.userManager.users.values()) {
+            const hashAbbr = `${u.passwordHash.slice(0, 16)}...`;
+            lines.push(`${String(u.uid).padEnd(6)} ${u.username.padEnd(12)} ${u.group.padEnd(10)} ${u.mode.padEnd(14)} ${u.salt.padEnd(18)} ${hashAbbr}`);
+        }
+        return lines.join('\n');
+    }
+
+    getAuditLogString() {
+        const lines = ["[LOGS DE AUDITORIA DE SEGURANÇA DO SISTEMA]"];
+        if (this.securityLogs.length === 0) {
+            lines.push("Nenhum evento registrado no log de segurança.");
+        } else {
+            const recent = this.securityLogs.slice(-20);
+            for (const entry of recent) {
+                const tStr = entry.timestamp.toISOString().replace('T', ' ').slice(0, 19);
+                lines.push(`[${tStr}] [${entry.user}@${entry.mode}] ${entry.message}`);
+            }
+        }
+        return lines.join('\n');
+    }
+
+    chmod(pathStr, mode) {
+        const node = this.resolveNode(pathStr);
+        if (!node) throw new Error(`Caminho não encontrado: '${pathStr}'`);
+
+        if (this.currentUser.mode !== 'MODO_KERNEL' && this.currentUser.username !== node.owner) {
+            const msg = `[NEGADO]: Apenas o proprietário ('${node.owner}') ou o superusuário (root) pode alterar permissões.`;
+            this.logSecurityEvent(`[FALHA CHMOD] Tentativa não autorizada de alterar permissões em '${pathStr}' por '${this.currentUser.username}'.`);
+            const err = new Error(msg);
+            err.name = 'PermissionError';
+            throw err;
+        }
+
+        node.setPermissions(mode);
+        this.logSecurityEvent(`[CHMOD] Permissões de '${pathStr}' alteradas para ${node.permissionsSymbolic} (${node.permissionsOctal}) por '${this.currentUser.username}'.`);
+        return `Permissões de '${pathStr}' alteradas para ${node.permissionsSymbolic} (${node.permissionsOctal}).`;
+    }
+
+    chown(pathStr, newOwner, newGroup = null) {
+        this.requireKernelMode('chown');
+        const node = this.resolveNode(pathStr);
+        if (!node) throw new Error(`Caminho não encontrado: '${pathStr}'`);
+
+        const cleanOwner = newOwner.trim().toLowerCase();
+        if (!this.userManager.users.has(cleanOwner)) {
+            throw new Error(`Usuário '${newOwner}' não cadastrado no sistema.`);
+        }
+        node.owner = cleanOwner;
+
+        if (newGroup) {
+            const cleanG = newGroup.trim().toLowerCase();
+            if (!this.userManager.groups.has(cleanG)) {
+                throw new Error(`Grupo '${newGroup}' não cadastrado no sistema.`);
+            }
+            node.group = cleanG;
+        }
+
+        this.logSecurityEvent(`[CHOWN] Proprietário de '${pathStr}' alterado para '${node.owner}:${node.group}' por root.`);
+        return `Proprietário de '${pathStr}' alterado para '${node.owner}' (Grupo: '${node.group}').`;
+    }
+
+    encryptFile(pathStr, key) {
+        const node = this.resolveNode(pathStr);
+        if (!node) throw new Error(`Arquivo não encontrado: '${pathStr}'`);
+        if (node.isDirectory) throw new Error(`'${pathStr}' é um diretório, não um arquivo.`);
+
+        const permR = this.checkPermission(node, 'LEITURA');
+        if (!permR.allowed) {
+            const err = new Error(permR.report);
+            err.name = 'PermissionError';
+            throw err;
+        }
+        const permW = this.checkPermission(node, 'ESCRITA');
+        if (!permW.allowed) {
+            const err = new Error(permW.report);
+            err.name = 'PermissionError';
+            throw err;
+        }
+
+        if (node.encrypted) throw new Error(`Arquivo '${pathStr}' já está criptografado.`);
+        if (!key) throw new Error("A chave de criptografia não pode ser vazia.");
+
+        const plaintext = node.content || `[Dados de ${node.name}]`;
+        const plainBytes = Buffer.from(plaintext, 'utf8');
+        const cipherBytes = cipherEncryptDecrypt(plainBytes, key);
+        const hexCipher = cipherBytes.toString('hex').toUpperCase();
+
+        node.encrypted = true;
+        node.rawPlaintext = plaintext;
+        node.encryptionKeyHash = crypto.createHash('sha256').update(key).digest('hex');
+        node.content = `0x${hexCipher}`;
+
+        const shortHex = hexCipher.slice(0, 7);
+        const displayCipher = `0x${shortHex}... (Encrypted Ciphertext)`;
+
+        node.dataBlocks.forEach((bId, idx) => {
+            const blk = this.disk.blocks[bId];
+            blk.rawData = hexCipher;
+            blk.tag = '[DADO_CRIP]';
+            blk.details = `'${node.getFullPath()}' [CRIPTOGRAFADO] (Bloco ${idx + 1})`;
+            node.blockHashes[bId] = blk.computeHash();
+        });
+
+        this.raid.writeFile(node.getFullPath(), node.size, hexCipher);
+        const neededPages = Math.max(1, Math.ceil(node.size / this.ssd.pageSize));
+        this.ssd.writePages(node.getFullPath(), neededPages);
+
+        this.logSecurityEvent(`[CRIPTOGRAFIA] Arquivo '${node.getFullPath()}' criptografado com sucesso pelo usuário '${this.currentUser.username}'.`);
+
+        return (
+            `Arquivo '${node.getFullPath()}' criptografado com sucesso.\n` +
+            `Conteúdo gravado nos blocos físicos: "${displayCipher}"`
+        );
+    }
+
+    decryptFile(pathStr, key) {
+        const node = this.resolveNode(pathStr);
+        if (!node) throw new Error(`Arquivo não encontrado: '${pathStr}'`);
+        if (node.isDirectory) throw new Error(`'${pathStr}' é um diretório, não um arquivo.`);
+
+        const permR = this.checkPermission(node, 'LEITURA');
+        if (!permR.allowed) {
+            const err = new Error(permR.report);
+            err.name = 'PermissionError';
+            throw err;
+        }
+        const permW = this.checkPermission(node, 'ESCRITA');
+        if (!permW.allowed) {
+            const err = new Error(permW.report);
+            err.name = 'PermissionError';
+            throw err;
+        }
+
+        if (!node.encrypted) throw new Error(`Arquivo '${pathStr}' não está criptografado.`);
+
+        const keyHash = crypto.createHash('sha256').update(key).digest('hex');
+        if (keyHash !== node.encryptionKeyHash) {
+            this.logSecurityEvent(`[FALHA DECRIPT] Tentativa com chave incorreta em '${pathStr}' por '${this.currentUser.username}'.`);
+            const err = new Error("Chave de descriptografia inválida!");
+            err.name = 'PermissionError';
+            throw err;
+        }
+
+        const restoredPlain = node.rawPlaintext || '';
+        node.content = restoredPlain;
+        node.encrypted = false;
+        node.encryptionKeyHash = null;
+        node.rawPlaintext = null;
+
+        node.dataBlocks.forEach((bId, idx) => {
+            const blk = this.disk.blocks[bId];
+            blk.rawData = restoredPlain;
+            blk.tag = '[DADO]';
+            blk.details = `'${node.getFullPath()}' (Bloco ${idx + 1} - ${blk.occupiedBytes} bytes ocupados)`;
+            node.blockHashes[bId] = blk.computeHash();
+        });
+
+        this.logSecurityEvent(`[DESCRIPTOGRAFIA] Arquivo '${node.getFullPath()}' descriptografado com sucesso.`);
+
+        return (
+            `Arquivo '${node.getFullPath()}' descriptografado com sucesso.\n` +
+            `Conteúdo restaurado: "${restoredPlain}"`
+        );
+    }
+
+    antivirusScan(pathStr = '/') {
+        const startNode = this.resolveNode(pathStr);
+        if (!startNode) throw new Error(`Caminho não encontrado para varredura: '${pathStr}'`);
+
+        const files = startNode.isDirectory ? this.getAllFiles(startNode) : [startNode];
+
+        const outputLines = [
+            "[MÓDULO DE SEGURANÇA - VARREDURA DE INTEGRIDADE]",
+            `Analisando ${files.length} arquivos em busca de assinaturas maliciosas e hashes corrompidos...`
+        ];
+
+        const maliciousSignatures = [
+            ['TROJAN_PAYLOAD', 'Trojan.Generic.SO'],
+            ['RANSOMWARE_PAYLOAD', 'Ransomware.Cryptor.SO'],
+            ['MALWARE_ROOTKIT', 'Rootkit.KernelHook.SO'],
+            ['BACKDOOR_SHELL', 'Backdoor.ShellAccess.SO'],
+            ['VIRUS_INFECTOR', 'Virus.FileInfector.SO']
+        ];
+
+        for (const f of files) {
+            const fullP = f.getFullPath().padEnd(24);
+            const contentStr = String(f.content || '');
+
+            let foundSig = null;
+            for (const [sigName, sigLabel] of maliciousSignatures) {
+                if (contentStr.includes(sigName)) {
+                    foundSig = [sigName, sigLabel];
+                    break;
+                }
+            }
+
+            if (foundSig) {
+                outputLines.push(`- ${fullP} : [AMEAÇA DETECTADA] Assinatura maliciosa '${foundSig[0]}' (${foundSig[1]})!`);
+                this.logSecurityEvent(`[ANTIVIRUS] Ameaça detectada em '${f.getFullPath()}': ${foundSig[0]}`);
+                continue;
+            }
+
+            let hashCorrupted = false;
+            for (const bId of f.dataBlocks) {
+                const officialHash = f.blockHashes[bId];
+                const currentHash = this.disk.blocks[bId].computeHash();
+                if (officialHash !== undefined && currentHash !== officialHash) {
+                    hashCorrupted = true;
+                    break;
+                }
+            }
+
+            if (hashCorrupted) {
+                outputLines.push(`- ${fullP} : [ALERTA] Hash do bloco difere do registro oficial!`);
+                outputLines.push("Resultado: Possível modificação direta não autorizada no bloco do disco.");
+                this.logSecurityEvent(`[INTEGRIDADE] Alerta de adulteração no bloco físico de '${f.getFullPath()}'.`);
+            } else {
+                if (f.encrypted) {
+                    outputLines.push(`- ${fullP} : [OK - Criptografado e Íntegro]`);
+                } else {
+                    outputLines.push(`- ${fullP} : [OK - Íntegro]`);
+                }
+            }
+        }
+
+        return outputLines.join('\n');
+    }
+
+    tamperBlock(blockId, newRawData = "DADO_ADULTERADO_DIRETAMENTE") {
+        this.requireKernelMode('tamper_block');
+        if (blockId < 0 || blockId >= this.disk.totalBlocks) {
+            throw new Error(`ID de bloco inválido: ${blockId}`);
+        }
+        this.disk.blocks[blockId].rawData = newRawData;
+        this.disk.blocks[blockId].details += " [ADULTERADO]";
+        this.logSecurityEvent(`[ADULTERAÇÃO FÍSICA] Bloco ${blockId} modificado diretamente em baixo nível.`);
+        const bPad = String(blockId).padStart(2, '0');
+        return `Bloco ${bPad} adulterado diretamente no disco físico (bypass do sistema de arquivos).`;
+    }
+
+    infectFile(pathStr, signature = 'TROJAN_PAYLOAD') {
+        this.requireKernelMode('infect_file');
+        const node = this.resolveNode(pathStr);
+        if (!node || node.isDirectory) throw new Error(`Arquivo inválido para infecção: '${pathStr}'`);
+        node.content += ` [${signature}]`;
+        this.logSecurityEvent(`[INFECÇÃO SIMULADA] Assinatura '${signature}' injetada no arquivo '${pathStr}'.`);
+        return `Assinatura maliciosa '${signature}' injetada em '${pathStr}'.`;
+    }
+
+    initStage3SampleFiles() {
+        const prevUser = this.currentUser;
+        this.currentUser = this.userManager.getUser('root');
+
+        try {
+            if (!this.resolveNode('/sistema')) {
+                this.mkdir('/sistema');
+            }
+            if (!this.resolveNode('/sistema/config.sys')) {
+                const cfg = this.createFile('/sistema/config.sys', 4096, "[CONFIGURAÇÃO DO SISTEMA OPERACIONAL - ACESSO RESTRITO]");
+                cfg.owner = 'root';
+                cfg.group = 'admin';
+                cfg.setPermissions('750');
+            }
+
+            if (!this.resolveNode('/sistema/logs')) {
+                this.mkdir('/sistema/logs');
+            }
+            if (!this.resolveNode('/sistema/logs/app.log')) {
+                const logF = this.createFile('/sistema/logs/app.log', 4096, "[LOGS DO SISTEMA OPERACIONAL]");
+                logF.owner = 'root';
+                logF.group = 'admin';
+                logF.setPermissions('644');
+            }
+
+            if (!this.resolveNode('/home')) {
+                this.mkdir('/home');
+            }
+            if (!this.resolveNode('/home/carlos')) {
+                const cDir = this.mkdir('/home/carlos');
+                cDir.owner = 'carlos';
+                cDir.group = 'devs';
+                cDir.setPermissions('750');
+            }
+            if (!this.resolveNode('/home/carlos/segredo.txt')) {
+                const sec = this.createFile('/home/carlos/segredo.txt', 4096, "Segredo confidencial do Carlos - Dados do projeto.");
+                sec.owner = 'carlos';
+                sec.group = 'devs';
+                sec.setPermissions('644');
+            }
+        } finally {
+            this.currentUser = prevUser;
+        }
     }
 }
 
@@ -1338,9 +2040,51 @@ function runStage2Demo(fs) {
     console.log(fs.ssd.getStatusString());
 }
 
+function runStage3Demo(fs) {
+    console.log("\n" + "=".repeat(70));
+    console.log(">>> DEMONSTRAÇÃO DE ETAPA 3: SEGURANÇA E PROTEÇÃO <<<");
+    console.log("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva");
+    console.log("=".repeat(70) + "\n");
+
+    fs.initStage3SampleFiles();
+
+    console.log("[EXEMPLO 3.1 — Autenticação e Verificação de Matriz/ACL]");
+    console.log("> login --user carlos");
+    console.log("Senha: **********");
+    const authMsg = fs.login('carlos', 'senha123');
+    console.log(authMsg);
+    console.log();
+
+    console.log("> read_file /sistema/config.sys");
+    try {
+        fs.readFile("/sistema/config.sys");
+    } catch (e) {
+        console.log(e.message);
+    }
+    console.log();
+
+    console.log("-".repeat(70) + "\n");
+
+    console.log("[EXEMPLO 3.2 — Criptografia de Conteúdo e Anti-Vírus Simulado]");
+    console.log('> encrypt_file /home/carlos/segredo.txt --key "MinhaChave123"');
+    const encOut = fs.encryptFile("/home/carlos/segredo.txt", "MinhaChave123");
+    console.log(encOut);
+    console.log();
+
+    const appLog = fs.resolveNode("/sistema/logs/app.log");
+    if (appLog && appLog.dataBlocks && appLog.dataBlocks.length > 0) {
+        const targetB = appLog.dataBlocks[0];
+        fs.disk.blocks[targetB].rawData = "MODIFICACAO_DIRETA_NO_BLOCO_SEM_PASSAR_PELO_FS";
+    }
+
+    console.log("> antivirus_scan /");
+    const scanOut = fs.antivirusScan("/");
+    console.log(scanOut);
+}
+
 function runFullDemo(fs) {
     console.log("\n" + "=".repeat(70));
-    console.log(">>> DEMONSTRAÇÃO COMPLETA: ETAPA 1 E ETAPA 2 <<<");
+    console.log(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2 E 3 <<<");
     console.log("=".repeat(70) + "\n");
 
     console.log("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---");
@@ -1358,6 +2102,7 @@ function runFullDemo(fs) {
     console.log(fs.getDiskStatusString(true));
 
     runStage2Demo(fs);
+    runStage3Demo(fs);
 }
 
 // ==========================================
@@ -1410,7 +2155,7 @@ function startCLI() {
 
     console.log(`
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS & ENTRADA/SAÍDA (ETAPAS 1 E 2)
+  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S & SEGURANÇA (ETAPAS 1, 2 E 3)
   Sistemas Operacionais - Prof. Douglas Veras e Silva (Node.js)
 ======================================================================
 Comandos da ETAPA 1:
@@ -1422,7 +2167,20 @@ Comandos da ETAPA 2:
   raid_status, raid_config <raid0|raid1|raid4|raid5> [num_discos]
   raid_fail <id>, raid_recover <id>
   ssd_status, ssd_write <caminho> [paginas]
-  demo (Etapa 1 + 2), demo2 (Etapa 2)
+  demo (Etapas 1+2+3), demo2 (Etapa 2), demo3 (Etapa 3)
+
+Comandos da ETAPA 3 (Segurança e Proteção):
+  login --user <usuario> [--password <senha>]
+  logout, whoami, users, audit_log
+  useradd <usuario> [--group <grp>] [--password <senha>]
+  groupadd <grupo>
+  chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)
+  chown <usuario>[:<grupo>] <caminho>
+  encrypt_file <caminho> --key <chave>
+  decrypt_file <caminho> --key <chave>
+  antivirus_scan [caminho]
+  tamper_block <bloco_id> [novo_conteudo]
+  infect_file <caminho> [assinatura]
 ======================================================================
 `);
 
@@ -1455,7 +2213,135 @@ Comandos da ETAPA 2:
                     case 'demo2':
                         runStage2Demo(fs);
                         break;
-                    case 'disk_schedule':
+                    case 'demo3':
+                        runStage3Demo(fs);
+                        break;
+                    case 'login': {
+                        let userArg = null;
+                        let passArg = null;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--user' && i + 1 < args.length) userArg = args[++i];
+                            else if (args[i].startsWith('--user=')) userArg = args[i].split('=')[1];
+                            else if (args[i] === '--password' && i + 1 < args.length) passArg = args[++i];
+                            else if (args[i].startsWith('--password=')) passArg = args[i].split('=')[1];
+                            else if (!args[i].startsWith('-')) {
+                                if (!userArg) userArg = args[i];
+                                else if (!passArg) passArg = args[i];
+                            }
+                        }
+                        if (!userArg) {
+                            console.log("Uso: login --user <usuario> [--password <senha>]");
+                            break;
+                        }
+                        if (!passArg) {
+                            passArg = 'senha123';
+                        }
+                        const authRes = fs.login(userArg, passArg);
+                        console.log(authRes);
+                        break;
+                    }
+                    case 'logout':
+                        console.log(fs.logout());
+                        break;
+                    case 'whoami':
+                        console.log(fs.whoami());
+                        break;
+                    case 'users':
+                        console.log(fs.getUsersStatusString());
+                        break;
+                    case 'audit_log':
+                    case 'audit':
+                        console.log(fs.getAuditLogString());
+                        break;
+                    case 'chmod':
+                        if (args.length < 2) {
+                            console.log("Uso: chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)");
+                        } else {
+                            console.log(fs.chmod(args[1], args[0]));
+                        }
+                        break;
+                    case 'chown':
+                        if (args.length < 2) {
+                            console.log("Uso: chown <usuario>[:<grupo>] <caminho>");
+                        } else {
+                            let owner = args[0];
+                            let grp = null;
+                            if (owner.includes(':')) {
+                                const sp = owner.split(':');
+                                owner = sp[0];
+                                grp = sp[1];
+                            }
+                            console.log(fs.chown(args[1], owner, grp));
+                        }
+                        break;
+                    case 'useradd': {
+                        if (args.length === 0) {
+                            console.log("Uso: useradd <usuario> [--group <grupo>] [--password <senha>]");
+                            break;
+                        }
+                        const usr = args[0];
+                        let grp = 'users';
+                        let pwd = '123';
+                        for (let i = 1; i < args.length; i++) {
+                            if (args[i] === '--group' && i + 1 < args.length) grp = args[++i];
+                            else if (args[i] === '--password' && i + 1 < args.length) pwd = args[++i];
+                        }
+                        console.log(fs.useradd(usr, pwd, grp));
+                        break;
+                    }
+                    case 'groupadd':
+                        if (args.length === 0) console.log("Uso: groupadd <grupo>");
+                        else console.log(fs.groupadd(args[0]));
+                        break;
+                    case 'encrypt_file': {
+                        let path = null;
+                        let key = null;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--key' && i + 1 < args.length) key = args[++i];
+                            else if (args[i].startsWith('--key=')) key = args[i].split('=')[1];
+                            else if (!args[i].startsWith('-')) {
+                                if (!path) path = args[i];
+                                else if (!key) key = args[i];
+                            }
+                        }
+                        if (!path || !key) {
+                            console.log("Uso: encrypt_file <caminho> --key <chave>");
+                        } else {
+                            console.log(fs.encryptFile(path, key));
+                        }
+                        break;
+                    }
+                    case 'decrypt_file': {
+                        let path = null;
+                        let key = null;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--key' && i + 1 < args.length) key = args[++i];
+                            else if (args[i].startsWith('--key=')) key = args[i].split('=')[1];
+                            else if (!args[i].startsWith('-')) {
+                                if (!path) path = args[i];
+                                else if (!key) key = args[i];
+                            }
+                        }
+                        if (!path || !key) {
+                            console.log("Uso: decrypt_file <caminho> --key <chave>");
+                        } else {
+                            console.log(fs.decryptFile(path, key));
+                        }
+                        break;
+                    }
+                    case 'antivirus_scan':
+                    case 'scan':
+                        console.log(fs.antivirusScan(args[0] || '/'));
+                        break;
+                    case 'tamper_block':
+                        if (args.length === 0) console.log("Uso: tamper_block <bloco_id> [novo_conteudo]");
+                        else console.log(fs.tamperBlock(parseInt(args[0], 10), args[1] || "DADO_ADULTERADO_DIRETAMENTE"));
+                        break;
+                    case 'infect_file':
+                        if (args.length === 0) console.log("Uso: infect_file <caminho> [assinatura]");
+                        else console.log(fs.infectFile(args[0], args[1] || 'TROJAN_PAYLOAD'));
+                        break;
+                    case 'disk_schedule': {
                         let tracks = [98, 183, 37, 122, 14];
                         let head = fs.diskScheduler.head;
                         let algo = fs.diskScheduler.defaultAlgo;
@@ -1469,36 +2355,41 @@ Comandos da ETAPA 2:
                         const res = fs.diskScheduler.schedule(tracks, head, algo);
                         console.log(DiskScheduler.formatOutput(res));
                         break;
+                    }
                     case 'raid_status':
                         console.log(fs.raid.getStatusString());
                         break;
                     case 'raid_config':
                         if (args.length === 0) console.log(`Uso: raid_config <raid0|raid1|raid4|raid5> [num_discos] (Atual: ${fs.raid.level})`);
                         else {
+                            fs.requireKernelMode('raid_config');
                             fs.raid.setLevel(args[0], args[1] ? parseInt(args[1], 10) : null);
                             console.log(`Arranjo RAID configurado para: ${fs.raid.level} com ${fs.raid.numDisks} discos.`);
                         }
                         break;
                     case 'raid_fail':
+                        fs.requireKernelMode('raid_fail');
                         console.log(fs.raid.failDisk(parseInt(args[0], 10)));
                         break;
                     case 'raid_recover':
+                        fs.requireKernelMode('raid_recover');
                         console.log(fs.raid.recoverDisk(parseInt(args[0], 10)));
                         break;
                     case 'ssd_status':
                         console.log(fs.ssd.getStatusString());
                         break;
-                    case 'ssd_write':
+                    case 'ssd_write': {
                         const p = args[0] || '/dados/teste.bin';
                         const nPages = args[1] ? parseInt(args[1], 10) : 4;
                         fs.ssd.writePages(p, nPages);
                         console.log(`${nPages} páginas gravadas em SSD para '${p}'.`);
                         break;
+                    }
                     case 'mkdir':
                         fs.mkdir(args[0]);
                         console.log(`Diretório criado: ${args[0]}`);
                         break;
-                    case 'create':
+                    case 'create': {
                         let sz = 0;
                         for (let i = 1; i < args.length; i++) {
                             if (args[i] === '--size') sz = parseSize(args[++i]);
@@ -1506,12 +2397,15 @@ Comandos da ETAPA 2:
                         const c = fs.createFile(args[0], sz);
                         console.log(`Arquivo '${c.getFullPath()}' criado (${formatSize(c.size)}).`);
                         break;
+                    }
+                    case 'read_file':
                     case 'read':
-                    case 'cat':
+                    case 'cat': {
                         const r = fs.readFile(args[0]);
-                        console.log(`--- [ARQUIVO: ${r.path}] ---\nTamanho: ${formatSize(r.size)}\nBlocos: ${r.dataBlocks.join(', ')}`);
+                        console.log(`--- [ARQUIVO: ${r.path}] ---\nProprietário: ${r.owner}:${r.group} (${r.permissions} / ${r.permissionsOctal})\nTamanho: ${formatSize(r.size)}\nBlocos: ${r.dataBlocks.join(', ')}\nConteúdo: ${r.content}`);
                         break;
-                    case 'update':
+                    }
+                    case 'update': {
                         let uSz = 0;
                         for (let i = 1; i < args.length; i++) {
                             if (args[i] === '--size') uSz = parseSize(args[++i]);
@@ -1519,6 +2413,7 @@ Comandos da ETAPA 2:
                         fs.updateFile(args[0], uSz);
                         console.log(`Arquivo '${args[0]}' atualizado para ${formatSize(uSz)}.`);
                         break;
+                    }
                     case 'rm':
                         fs.delete(args[0]);
                         console.log(`Item '${args[0]}' removido.`);
@@ -1555,7 +2450,7 @@ Comandos da ETAPA 2:
                 }
             }
         } catch (e) {
-            console.log(`[ERRO]: ${e.message}`);
+            console.log(e.message);
         }
 
         rl.setPrompt(`simulador:${fs.pwd()}> `);
@@ -1564,7 +2459,10 @@ Comandos da ETAPA 2:
 }
 
 if (require.main === module) {
-    if (process.argv.includes('demo2') || process.argv.includes('--demo2')) {
+    if (process.argv.includes('demo3') || process.argv.includes('--demo3')) {
+        const fs = new FileSystem();
+        runStage3Demo(fs);
+    } else if (process.argv.includes('demo2') || process.argv.includes('--demo2')) {
         const fs = new FileSystem();
         runStage2Demo(fs);
     } else if (process.argv.includes('demo') || process.argv.includes('--demo')) {
@@ -1575,4 +2473,18 @@ if (require.main === module) {
     }
 }
 
-module.exports = { FileSystem, SimulatedDisk, FSNode, DiskScheduler, RAIDArray, SSDManager, parseSize, formatSize };
+module.exports = {
+    FileSystem,
+    SimulatedDisk,
+    FSNode,
+    DiskScheduler,
+    RAIDArray,
+    SSDManager,
+    User,
+    UserManager,
+    octalToSymbolic,
+    symbolicToOctal,
+    cipherEncryptDecrypt,
+    parseSize,
+    formatSize
+};

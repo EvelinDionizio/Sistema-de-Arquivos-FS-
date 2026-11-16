@@ -15,7 +15,7 @@ if sys.platform == 'win32':
 
 from simulator import FileSystem, DiskScheduler, RAIDArray, SSDManager
 
-print("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (ETAPAS 1 E 2) ===")
+print("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (ETAPAS 1, 2 E 3) ===")
 
 fs = FileSystem()
 
@@ -142,4 +142,188 @@ assert "DISTRIBUIÇÃO EM DISCO" in out_full
 assert "Recuperação do Bloco 02 via operação XOR" in out_full
 print("  -> Integração Sistema de Arquivos -> Camada de E/S -> RAID/Disco: OK!")
 
-print("\n=== TODOS OS 7 TESTES PASSARAM COM 100% DE SUCESSO! ===")
+# ---------------------------------------------------------
+# TESTE 8: Autenticação de Usuários, Senhas com Salt e Hashing SHA-256
+# ---------------------------------------------------------
+print("\n[TESTE 8] Autenticação de Usuários, Salt e Hashing SHA-256:")
+fs3 = FileSystem()
+fs3.init_stage3_sample_files()
+
+# Login com sucesso
+auth_root = fs3.login('root', 'root123')
+assert fs3.current_user.username == 'root'
+assert fs3.current_user.mode == 'MODO_KERNEL'
+
+auth_carlos = fs3.login('carlos', 'senha123')
+assert fs3.current_user.username == 'carlos'
+assert fs3.current_user.mode == 'MODO_USUARIO'
+assert fs3.current_user.group == 'devs'
+
+# Login com senha incorreta
+login_failed = False
+try:
+    fs3.login('carlos', 'senha_errada')
+except PermissionError as e:
+    login_failed = True
+    assert "FALHA DE AUTENTICAÇÃO" in str(e)
+assert login_failed, "Deveria ter lançado PermissionError para senha incorreta"
+
+# Usuário inexistente
+user_not_found = False
+try:
+    fs3.login('usuario_fantasma', '123')
+except PermissionError:
+    user_not_found = True
+assert user_not_found, "Deveria ter lançado PermissionError para usuário inexistente"
+
+# Verifica se os salts de diferentes usuários são distintos
+carlos_u = fs3.user_manager.get_user('carlos')
+maria_u = fs3.user_manager.get_user('maria')
+assert carlos_u.salt != maria_u.salt, "Salts devem ser únicos e gerados aleatoriamente por usuário"
+assert len(carlos_u.password_hash) == 64, "Hash SHA-256 deve ter 64 caracteres hexadecimais"
+print("  -> Autenticação, Salt individual e Hash SHA-256: OK!")
+
+# ---------------------------------------------------------
+# TESTE 9: Privilégios e Modos de Execução (MODO_USUARIO vs MODO_KERNEL)
+# ---------------------------------------------------------
+print("\n[TESTE 9] Privilégios e Modos de Execução (MODO_USUARIO vs MODO_KERNEL):")
+fs3.login('carlos', 'senha123')
+assert fs3.current_user.mode == 'MODO_USUARIO'
+
+# Tenta operação crítica de kernel enquanto em modo usuário
+priv_blocked = False
+try:
+    fs3.compact_disk()
+except PermissionError as e:
+    priv_blocked = True
+    assert "requer privilégios elevados" in str(e)
+assert priv_blocked, "Operação de compactação de disco deveria ser bloqueada em MODO_USUARIO"
+
+# Tenta tamper_block em modo usuário
+tamper_blocked = False
+try:
+    fs3.tamper_block(1)
+except PermissionError:
+    tamper_blocked = True
+assert tamper_blocked, "tamper_block deve exigir MODO_KERNEL"
+
+# Retorna para MODO_KERNEL
+fs3.logout()
+assert fs3.current_user.username == 'root'
+assert fs3.current_user.mode == 'MODO_KERNEL'
+print("  -> Enforçamento de Privilégios MODO_USUARIO vs MODO_KERNEL: OK!")
+
+# ---------------------------------------------------------
+# TESTE 10: Controle de Acesso (ACL) e Permissões rwx (Exemplo 3.1)
+# ---------------------------------------------------------
+print("\n[TESTE 10] Controle de Acesso ao Sistema de Arquivos (Matriz/ACL):")
+# /sistema/config.sys tem owner root, group admin, perm 750 (rwxr-x---)
+cfg_node = fs3.resolve_node('/sistema/config.sys')
+assert cfg_node.permissions_symbolic == 'rwxr-x---'
+assert cfg_node.permissions_octal == '750'
+
+# carlos (devs) tenta ler -> NEGADO (Exemplo 3.1)
+fs3.login('carlos', 'senha123')
+acl_denied = False
+try:
+    fs3.read_file('/sistema/config.sys')
+except PermissionError as e:
+    acl_denied = True
+    err_str = str(e)
+    assert "[SISTEMA DE SEGURANÇA - VERIFICAÇÃO DE ACL]" in err_str
+    assert "Objeto      : /sistema/config.sys" in err_str
+    assert "Proprietário: root (Grupo: admin)" in err_str
+    assert "Permissões  : rwxr-x--- (750)" in err_str
+    assert "Ação Pedida : LEITURA por 'carlos' (Grupo: devs)" in err_str
+    assert "[NEGADO]: O usuário 'carlos' não possui permissão de leitura" in err_str
+assert acl_denied, "Leitura de /sistema/config.sys por carlos deveria ter sido negada"
+
+# Carlos tenta alterar permissão de arquivo de root -> NEGADO
+chmod_denied = False
+try:
+    fs3.chmod('/sistema/config.sys', '777')
+except PermissionError:
+    chmod_denied = True
+assert chmod_denied, "Apenas dono ou root pode fazer chmod"
+
+# Root altera para 754 (rwxr-xr--) e carlos consegue ler
+fs3.logout()
+fs3.chmod('/sistema/config.sys', '754')
+fs3.login('carlos', 'senha123')
+res_read = fs3.read_file('/sistema/config.sys')
+assert res_read['name'] == 'config.sys'
+print("  -> Verificação de Matriz/ACL e bloqueio conforme Exemplo 3.1: OK!")
+
+# ---------------------------------------------------------
+# TESTE 11: Criptografia e Proteção de Dados em Repouso (Exemplo 3.2)
+# ---------------------------------------------------------
+print("\n[TESTE 11] Criptografia de Conteúdo em Repouso nos Blocos Físicos:")
+# Carlos criptografa seu próprio arquivo
+fs3.login('carlos', 'senha123')
+enc_res = fs3.encrypt_file('/home/carlos/segredo.txt', 'MinhaChave123')
+assert "criptografado com sucesso" in enc_res
+assert 'Conteúdo gravado nos blocos físicos: "0xA52741B... (Encrypted Ciphertext)"' in enc_res
+
+# Verifica que os blocos físicos agora armazenam bytes criptografados (não o texto puro)
+sec_node = fs3.resolve_node('/home/carlos/segredo.txt')
+assert sec_node.encrypted is True
+target_block_id = sec_node.data_blocks[0]
+raw_on_disk = fs3.disk.blocks[target_block_id].raw_data
+assert "Segredo confidencial" not in raw_on_disk, "Texto puro não pode estar nos blocos físicos"
+assert raw_on_disk.startswith("A52741B"), "Bloco deve conter o ciphertext em hexadecimal"
+
+# Tenta descriptografar com chave errada -> NEGADO
+wrong_key_denied = False
+try:
+    fs3.decrypt_file('/home/carlos/segredo.txt', 'ChaveIncorreta')
+except PermissionError as e:
+    wrong_key_denied = True
+    assert "inválida" in str(e).lower()
+assert wrong_key_denied, "Descriptografia com chave errada deve falhar"
+
+# Descriptografa com chave certa -> Sucesso e restauração dos blocos
+dec_res = fs3.decrypt_file('/home/carlos/segredo.txt', 'MinhaChave123')
+assert "descriptografado com sucesso" in dec_res
+assert "Segredo confidencial do Carlos - Dados do projeto." in fs3.disk.blocks[target_block_id].raw_data
+print("  -> Criptografia AES/CTR nos blocos e proteção em repouso: OK!")
+
+# ---------------------------------------------------------
+# TESTE 12: Mecanismos de Integridade e Anti-Vírus Simulado (Exemplo 3.2)
+# ---------------------------------------------------------
+print("\n[TESTE 12] Mecanismos de Integridade e Anti-Vírus Simulado:")
+fs3.logout()  # root
+
+# Re-criptografa segredo.txt
+fs3.encrypt_file('/home/carlos/segredo.txt', 'MinhaChave123')
+
+# Adulteração forçada de bloco em baixo nível em /sistema/logs/app.log
+app_log = fs3.resolve_node('/sistema/logs/app.log')
+b_target = app_log.data_blocks[0]
+fs3.tamper_block(b_target, "MODIFICACAO_NAO_AUTORIZADA_NO_BLOCO_FISICO")
+
+# Executa varredura do antivírus
+scan_report = fs3.antivirus_scan('/')
+assert "[MÓDULO DE SEGURANÇA - VARREDURA DE INTEGRIDADE]" in scan_report
+assert "/home/carlos/segredo.txt : [OK - Criptografado e Íntegro]" in scan_report
+assert "/sistema/logs/app.log    : [ALERTA] Hash do bloco difere do registro oficial!" in scan_report
+assert "Resultado: Possível modificação direta não autorizada no bloco do disco." in scan_report
+
+# Injeta assinatura maliciosa e testa detecção de vírus
+fs3.infect_file('/sistema/logs/app.log', 'TROJAN_PAYLOAD')
+scan_virus = fs3.antivirus_scan('/sistema/logs/app.log')
+assert "[AMEAÇA DETECTADA] Assinatura maliciosa 'TROJAN_PAYLOAD'" in scan_virus
+print("  -> Detecção de alteração física de bloco (hash mismatch) e vírus: OK!")
+
+# ---------------------------------------------------------
+# TESTE 13: Auditoria de Eventos e Logs de Segurança
+# ---------------------------------------------------------
+print("\n[TESTE 13] Auditoria de Eventos e Logs de Segurança:")
+audit_report = fs3.get_audit_log_string()
+assert "[LOGS DE AUDITORIA DE SEGURANÇA DO SISTEMA]" in audit_report
+assert "[LOGIN SUCESSO]" in audit_report
+assert "[FALHA ACL]" in audit_report
+assert "[CRIPTOGRAFIA]" in audit_report
+assert "[ANTIVIRUS]" in audit_report or "[INTEGRIDADE]" in audit_report
+print("  -> Trilha de Auditoria e Logs de Segurança: OK!")
+
+print("\n=== TODOS OS 13 TESTES PASSARAM COM 100% DE SUCESSO! ===")

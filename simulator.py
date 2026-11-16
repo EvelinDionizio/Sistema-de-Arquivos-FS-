@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-SIMULADOR DE SISTEMA DE ARQUIVOS E ENTRADA/SAÍDA (ETAPAS 1 E 2)
+SIMULADOR DE SISTEMA DE ARQUIVOS, ENTRADA/SAÍDA & SEGURANÇA (ETAPAS 1, 2 E 3)
 Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva
 
 Funcionalidades da ETAPA 1 (Sistema de Arquivos):
@@ -15,12 +15,22 @@ Funcionalidades da ETAPA 2 (Entrada/Saída):
 2. Escalonamento do Braço de Disco (SSTF, SCAN, C-SCAN, FCFS)
 3. Gerenciamento de SSDs e Desgaste de Células (Wear Leveling, FTL e Páginas/Blocos)
 4. Redundância e Tolerância a Falhas via RAID (RAID 0, RAID 1, RAID 4, RAID 5 com cálculo real de XOR)
+
+Funcionalidades da ETAPA 3 (Segurança e Proteção):
+1. Privilégios e Modos de Execução (Modo Usuário vs Modo Kernel / Superusuário/Root)
+2. Gerenciamento de Identidade e Autenticação (Cadastro de Usuários/Grupos com Hashing Seguro SHA-256 e Salt)
+3. Controle de Acesso ao Sistema de Arquivos (Matriz de Acesso / ACL com permissões rwx para Proprietário, Grupo e Outros)
+4. Criptografia e Proteção de Dados em Repouso (Criptografia do conteúdo nos blocos físicos antes da gravação)
+5. Mecanismos de Integridade e Anti-Vírus Simulado (Varredura de blocos, verificação de hashes oficiais e detecção de assinaturas maliciosas)
 """
 
 import sys
 import re
 import math
 import shlex
+import hashlib
+import hmac
+import secrets
 from datetime import datetime
 
 # Garante suporte a UTF-8 no Windows terminal
@@ -69,6 +79,49 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes} B"
 
 # ==========================================
+# UTILITÁRIOS DE SEGURANÇA E CRIPTOGRAFIA (ETAPA 3)
+# ==========================================
+def octal_to_symbolic(octal_str: str) -> str:
+    """Converte permissão octal ('750') em representação simbólica ('rwxr-x---')."""
+    clean = str(octal_str).zfill(3)[-3:]
+    mapping = {
+        '0': '---', '1': '--x', '2': '-w-', '3': '-wx',
+        '4': 'r--', '5': 'r-x', '6': 'rw-', '7': 'rwx'
+    }
+    return ''.join(mapping.get(ch, '---') for ch in clean)
+
+def symbolic_to_octal(sym_str: str) -> str:
+    """Converte permissão simbólica ('rwxr-x---') em representação octal ('750')."""
+    sym = sym_str.strip()
+    if len(sym) != 9:
+        return '644'
+    octal = ''
+    for i in range(0, 9, 3):
+        chunk = sym[i:i+3]
+        val = 0
+        if chunk[0] == 'r': val += 4
+        if chunk[1] == 'w': val += 2
+        if chunk[2] == 'x': val += 1
+        octal += str(val)
+    return octal
+
+def derive_keystream(key: str, length: int) -> bytes:
+    """Deriva fluxo pseudoaleatório de bytes a partir da chave mestra (HMAC-SHA256 CTR)."""
+    master_key = hashlib.sha256(key.encode('utf-8')).digest()
+    keystream = bytearray()
+    counter = 0
+    while len(keystream) < length:
+        block = hmac.new(master_key, f"CTR:{counter}".encode('utf-8'), hashlib.sha256).digest()
+        keystream.extend(block)
+        counter += 1
+    return bytes(keystream[:length])
+
+def cipher_encrypt_decrypt(data_bytes: bytes, key: str) -> bytes:
+    """Cifra/decifra dados com o fluxo derivado via XOR simétrico (zero dependências externas)."""
+    ks = derive_keystream(key, len(data_bytes))
+    return bytes(b ^ k for b, k in zip(data_bytes, ks))
+
+# ==========================================
 # CAMADA FÍSICA DO DISCO TRADICIONAL (ETAPA 1)
 # ==========================================
 class DiskBlock:
@@ -81,6 +134,12 @@ class DiskBlock:
         self.block_index = None  # 1-based index dentro dos blocos de dados do arquivo
         self.details = ''
         self.next_block = None   # Para alocação encadeada
+        self.raw_data = ''       # Conteúdo em repouso nos blocos físicos (Etapa 3)
+
+    def compute_hash(self) -> str:
+        """Calcula hash SHA-256 de integridade do bloco físico."""
+        payload = f"{self.id}:{self.type}:{self.tag}:{self.file_path}:{self.occupied_bytes}:{self.raw_data}"
+        return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
     def set_free(self):
         self.type = 'FREE'
@@ -90,6 +149,7 @@ class DiskBlock:
         self.block_index = None
         self.details = ''
         self.next_block = None
+        self.raw_data = ''
 
 class SimulatedDisk:
     def __init__(self, total_blocks: int = 16, block_size: int = 4096):
@@ -762,10 +822,78 @@ class SSDManager:
         return "\n".join(lines)
 
 # ==========================================
-# CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1 E 2)
+# CAMADA DE SEGURANÇA E PROTEÇÃO (ETAPA 3)
+# ==========================================
+class User:
+    def __init__(self, username: str, salt: str, password_hash: str, group: str, mode: str = 'MODO_USUARIO', uid: int = 1000):
+        self.username = username
+        self.salt = salt
+        self.password_hash = password_hash
+        self.group = group
+        self.mode = mode  # 'MODO_KERNEL' ou 'MODO_USUARIO'
+        self.uid = uid
+
+    def __repr__(self):
+        return f"<User {self.username}:{self.group} ({self.mode})>"
+
+class UserManager:
+    def __init__(self):
+        self.users = {}
+        self.groups = {'admin': 0, 'devs': 100, 'users': 101}
+        self.next_uid = 1000
+        self._init_default_users()
+
+    def _hash(self, password: str, salt: str) -> str:
+        return hashlib.sha256((salt + password).encode('utf-8')).hexdigest()
+
+    def _init_default_users(self):
+        # Usuários padrão: root (Modo Kernel) e usuários comuns (Modo Usuário)
+        self.add_user('root', 'root123', group='admin', mode='MODO_KERNEL', uid=0)
+        self.add_user('carlos', 'senha123', group='devs', mode='MODO_USUARIO', uid=1000)
+        self.add_user('maria', 'maria123', group='devs', mode='MODO_USUARIO', uid=1001)
+        self.add_user('joao', 'joao123', group='users', mode='MODO_USUARIO', uid=1002)
+
+    def add_user(self, username: str, password: str, group: str = 'users', mode: str = 'MODO_USUARIO', uid: int = None) -> User:
+        clean_user = username.strip().lower()
+        if clean_user in self.users:
+            raise ValueError(f"Usuário '{clean_user}' já existe.")
+        clean_group = group.strip().lower()
+        if clean_group not in self.groups:
+            self.groups[clean_group] = len(self.groups) + 100
+        salt = secrets.token_hex(8)
+        pwd_hash = self._hash(password, salt)
+        if uid is None:
+            uid = self.next_uid
+            self.next_uid += 1
+        user = User(clean_user, salt, pwd_hash, clean_group, mode, uid)
+        self.users[clean_user] = user
+        return user
+
+    def add_group(self, group_name: str) -> int:
+        clean_g = group_name.strip().lower()
+        if clean_g in self.groups:
+            raise ValueError(f"Grupo '{clean_g}' já existe.")
+        gid = len(self.groups) + 100
+        self.groups[clean_g] = gid
+        return gid
+
+    def authenticate(self, username: str, password: str) -> User:
+        clean_user = username.strip().lower()
+        user = self.users.get(clean_user)
+        if not user:
+            return None
+        if self._hash(password, user.salt) == user.password_hash:
+            return user
+        return None
+
+    def get_user(self, username: str) -> User:
+        return self.users.get(username.strip().lower())
+
+# ==========================================
+# CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2 E 3)
 # ==========================================
 class FSNode:
-    def __init__(self, name: str, is_directory: bool = False, parent=None):
+    def __init__(self, name: str, is_directory: bool = False, parent=None, owner: str = 'root', group: str = 'admin', permissions: str = None):
         self.name = name
         self.is_directory = is_directory
         self.parent = parent
@@ -776,6 +904,31 @@ class FSNode:
         self.created_at = datetime.now()
         self.updated_at = datetime.now()
         self.content = None if is_directory else ''
+
+        # Atributos de Segurança e Controle de Acesso (ETAPA 3)
+        self.owner = owner
+        self.group = group
+        if permissions:
+            self.set_permissions(permissions)
+        else:
+            self.permissions_octal = '755' if is_directory else '644'
+            self.permissions_symbolic = octal_to_symbolic(self.permissions_octal)
+
+        self.encrypted = False
+        self.encryption_key_hash = None
+        self.raw_plaintext = None
+        self.block_hashes = {}  # block_id -> sha256_hash
+
+    def set_permissions(self, perms: str):
+        perms_str = str(perms).strip()
+        if len(perms_str) == 3 and perms_str.isdigit() and all(c in '01234567' for c in perms_str):
+            self.permissions_octal = perms_str
+            self.permissions_symbolic = octal_to_symbolic(perms_str)
+        elif len(perms_str) == 9 and all(c in 'rwx-' for c in perms_str):
+            self.permissions_symbolic = perms_str
+            self.permissions_octal = symbolic_to_octal(perms_str)
+        else:
+            raise ValueError(f"Permissões inválidas: '{perms}'. Use formato octal (ex: '750') ou simbólico (ex: 'rwxr-x---').")
 
     def get_full_path(self) -> str:
         if not self.parent:
@@ -794,13 +947,18 @@ class FileSystem:
         self.strategy = strategy.upper()
 
         self.disk = SimulatedDisk(self.total_blocks, self.block_size)
-        self.root = FSNode('/', is_directory=True, parent=None)
+        self.root = FSNode('/', is_directory=True, parent=None, owner='root', group='admin', permissions='755')
         self.current_dir = self.root
 
         # Componentes de E/S (Etapa 2)
         self.disk_scheduler = DiskScheduler(initial_head=53, max_tracks=200, default_algo='SSTF')
         self.raid = RAIDArray(level='RAID 5', num_disks=3, block_size=self.block_size)
         self.ssd = SSDManager(num_blocks=8, pages_per_block=4, page_size=self.block_size)
+
+        # Componentes de Segurança e Proteção (Etapa 3)
+        self.user_manager = UserManager()
+        self.current_user = self.user_manager.get_user('root')
+        self.security_logs = []
 
         # Bloco 00: Inode do diretório Raiz '/'
         self._allocate_root_inode()
@@ -811,8 +969,10 @@ class FileSystem:
         root_block.tag = '[INODE_RAIZ]'
         root_block.file_path = '/'
         root_block.occupied_bytes = 0
+        root_block.raw_data = 'INODE_ROOT'
         root_block.details = "Diretório '/'"
         self.root.inode_block = 0
+        self.root.block_hashes[0] = root_block.compute_hash()
 
     def resolve_node(self, path_str: str):
         if not path_str or not path_str.strip():
@@ -868,10 +1028,21 @@ class FileSystem:
             return self._mkdir_recursive(path_str)
 
         parent_node, base_name = resolved
+        if parent_node:
+            allowed, rep = self.check_permission(parent_node, 'ESCRITA')
+            if not allowed:
+                raise PermissionError(rep)
+
         if base_name in parent_node.children:
             raise ValueError(f"Diretório ou arquivo '{base_name}' já existe.")
 
-        new_dir = FSNode(base_name, is_directory=True, parent=parent_node)
+        new_dir = FSNode(
+            base_name,
+            is_directory=True,
+            parent=parent_node,
+            owner=self.current_user.username if self.current_user else 'root',
+            group=self.current_user.group if self.current_user else 'admin'
+        )
         parent_node.children[base_name] = new_dir
         return new_dir
 
@@ -890,7 +1061,16 @@ class FileSystem:
             if not curr.is_directory:
                 raise ValueError(f"Caminho inválido: '{curr.name}' não é um diretório.")
             if part not in curr.children:
-                new_dir = FSNode(part, is_directory=True, parent=curr)
+                allowed, rep = self.check_permission(curr, 'ESCRITA')
+                if not allowed:
+                    raise PermissionError(rep)
+                new_dir = FSNode(
+                    part,
+                    is_directory=True,
+                    parent=curr,
+                    owner=self.current_user.username if self.current_user else 'root',
+                    group=self.current_user.group if self.current_user else 'admin'
+                )
                 curr.children[part] = new_dir
                 curr = new_dir
             else:
@@ -921,6 +1101,7 @@ class FileSystem:
             inode_block.tag = f"[INODE_{inode_tag_name}]"
             inode_block.file_path = full_path
             inode_block.occupied_bytes = 0
+            inode_block.raw_data = f"INODE:{full_path}"
             inode_block.details = f"Arquivo '{full_path}'"
 
             remaining = size_bytes
@@ -934,6 +1115,7 @@ class FileSystem:
                 b.file_path = full_path
                 b.block_index = idx + 1
                 b.occupied_bytes = bytes_in_block
+                b.raw_data = f"DATA:{full_path}:{idx + 1}:{bytes_in_block}"
                 b.details = f"'{full_path}' (Bloco {idx + 1} - {bytes_in_block} bytes ocupados)"
 
             return {'inode_block': inode_id, 'data_blocks': data_ids}
@@ -961,6 +1143,7 @@ class FileSystem:
                 b.file_path = full_path
                 b.block_index = idx + 1
                 b.occupied_bytes = bytes_in_block
+                b.raw_data = f"CONTIGUOUS:{full_path}:{idx + 1}:{bytes_in_block}"
                 b.details = f"'{full_path}' (Bloco {idx + 1} - {bytes_in_block} bytes ocupados)"
 
             return {'inode_block': None, 'data_blocks': free_contiguous}
@@ -983,6 +1166,7 @@ class FileSystem:
                 b.block_index = idx + 1
                 b.occupied_bytes = bytes_in_block
                 b.next_block = next_id
+                b.raw_data = f"LINKED:{full_path}:{idx + 1}:{bytes_in_block}"
                 next_str = f"Bloco {next_id:02d}" if next_id is not None else "FIM"
                 b.details = f"'{full_path}' (Bloco {idx + 1} - {bytes_in_block} bytes ocupados, Próximo: {next_str})"
 
@@ -997,6 +1181,11 @@ class FileSystem:
                 raise ValueError(f"Caminho pai inexistente para '{path_str}'.")
 
         parent_node, base_name = resolved
+        if parent_node:
+            allowed, rep = self.check_permission(parent_node, 'ESCRITA')
+            if not allowed:
+                raise PermissionError(rep)
+
         if base_name in parent_node.children:
             return self.update_file(path_str, size_bytes, content)
 
@@ -1006,11 +1195,23 @@ class FileSystem:
 
         alloc = self._allocate_blocks(full_path, base_name, size_bytes, needed_data_blocks)
 
-        new_file = FSNode(base_name, is_directory=False, parent=parent_node)
+        new_file = FSNode(
+            base_name,
+            is_directory=False,
+            parent=parent_node,
+            owner=self.current_user.username if self.current_user else 'root',
+            group=self.current_user.group if self.current_user else 'admin'
+        )
         new_file.size = size_bytes
         new_file.content = content or f"[Dados de {base_name} ({format_size(size_bytes)})]"
         new_file.inode_block = alloc['inode_block']
         new_file.data_blocks = alloc['data_blocks']
+
+        # Registra hashes oficiais de integridade dos blocos físicos
+        for b_id in new_file.data_blocks:
+            new_file.block_hashes[b_id] = self.disk.blocks[b_id].compute_hash()
+        if new_file.inode_block is not None:
+            new_file.block_hashes[new_file.inode_block] = self.disk.blocks[new_file.inode_block].compute_hash()
 
         parent_node.children[base_name] = new_file
         return new_file
@@ -1030,8 +1231,27 @@ class FileSystem:
                 size_bytes = 8 * 1024  # Padrão: 8 KB conforme Exemplo 2.2
 
         # 1. Sistema de Arquivos
+        # Validação de ACL no arquivo ou no diretório pai
+        existing = self.resolve_node(path_str)
+        if existing:
+            allowed, rep = self.check_permission(existing, 'ESCRITA')
+            if not allowed:
+                raise PermissionError(rep)
+        else:
+            resolved = self.resolve_parent_and_name(path_str)
+            if resolved:
+                parent_node, _ = resolved
+                allowed, rep = self.check_permission(parent_node, 'ESCRITA')
+                if not allowed:
+                    raise PermissionError(rep)
+
         fs_file = self.create_file(path_str, size_bytes, content)
         full_path = fs_file.get_full_path()
+
+        for b_id in fs_file.data_blocks:
+            fs_file.block_hashes[b_id] = self.disk.blocks[b_id].compute_hash()
+        if fs_file.inode_block is not None:
+            fs_file.block_hashes[fs_file.inode_block] = self.disk.blocks[fs_file.inode_block].compute_hash()
 
         output_blocks = []
 
@@ -1067,6 +1287,11 @@ class FileSystem:
             raise ValueError(f"Arquivo não encontrado: '{path_str}'")
         if node.is_directory:
             raise ValueError(f"'{path_str}' é um diretório. Use 'ls' para listar seu conteúdo.")
+
+        allowed, acl_rep = self.check_permission(node, 'LEITURA')
+        if not allowed:
+            raise PermissionError(acl_rep)
+
         return {
             'name': node.name,
             'path': node.get_full_path(),
@@ -1076,7 +1301,13 @@ class FileSystem:
             'data_blocks': node.data_blocks,
             'content': node.content,
             'created_at': node.created_at,
-            'updated_at': node.updated_at
+            'updated_at': node.updated_at,
+            'owner': node.owner,
+            'group': node.group,
+            'permissions': node.permissions_symbolic,
+            'permissions_octal': node.permissions_octal,
+            'encrypted': node.encrypted,
+            'acl_report': acl_rep
         }
 
     def update_file(self, path_str: str, new_size_bytes: int, new_content: str = None):
@@ -1085,6 +1316,10 @@ class FileSystem:
             raise ValueError(f"Arquivo não encontrado: '{path_str}'")
         if node.is_directory:
             raise ValueError(f"'{path_str}' é um diretório, não um arquivo.")
+
+        allowed, rep = self.check_permission(node, 'ESCRITA')
+        if not allowed:
+            raise PermissionError(rep)
 
         full_path = node.get_full_path()
         base_name = node.name
@@ -1099,6 +1334,12 @@ class FileSystem:
         node.updated_at = datetime.now()
         if new_content is not None:
             node.content = new_content
+
+        for b_id in node.data_blocks:
+            node.block_hashes[b_id] = self.disk.blocks[b_id].compute_hash()
+        if node.inode_block is not None:
+            node.block_hashes[node.inode_block] = self.disk.blocks[node.inode_block].compute_hash()
+
         return node
 
     def delete(self, path_str: str):
@@ -1111,6 +1352,11 @@ class FileSystem:
             raise ValueError(f"Arquivo ou diretório não encontrado: '{clean}'")
         if node == self.current_dir:
             raise ValueError("Não é possível deletar o diretório atual de trabalho. Mude com 'cd ..' primeiro.")
+
+        if node.parent:
+            allowed, rep = self.check_permission(node.parent, 'ESCRITA')
+            if not allowed:
+                raise PermissionError(rep)
 
         full_path = node.get_full_path()
         if node.is_directory:
@@ -1134,6 +1380,11 @@ class FileSystem:
             raise ValueError(f"Diretório não encontrado: '{path_str}'")
         if not target.is_directory:
             raise ValueError(f"'{path_str}' não é um diretório.")
+
+        allowed, rep = self.check_permission(target, 'EXECUÇÃO')
+        if not allowed:
+            raise PermissionError(rep)
+
         self.current_dir = target
         return self.current_dir.get_full_path()
 
@@ -1145,7 +1396,16 @@ class FileSystem:
         if not target:
             raise ValueError(f"Caminho não encontrado: '{path_str}'")
         if not target.is_directory:
-            return [{'name': target.name, 'is_dir': False, 'size': target.size, 'formatted_size': format_size(target.size)}]
+            return [{
+                'name': target.name,
+                'is_dir': False,
+                'size': target.size,
+                'formatted_size': format_size(target.size),
+                'owner': target.owner,
+                'group': target.group,
+                'permissions': target.permissions_symbolic,
+                'encrypted': target.encrypted
+            }]
 
         items = []
         for child in target.children.values():
@@ -1153,7 +1413,11 @@ class FileSystem:
                 'name': child.name,
                 'is_dir': child.is_directory,
                 'size': child.size,
-                'formatted_size': '-' if child.is_directory else format_size(child.size)
+                'formatted_size': '-' if child.is_directory else format_size(child.size),
+                'owner': child.owner,
+                'group': child.group,
+                'permissions': child.permissions_symbolic,
+                'encrypted': child.encrypted
             })
         return items
 
@@ -1275,6 +1539,7 @@ class FileSystem:
         return "\n".join(lines)
 
     def compact_disk(self) -> str:
+        self.require_kernel_mode('compact_disk')
         if self.strategy != 'CONTIGUOUS':
             return "Compactação é aplicável principalmente na alocação CONTÍGUA para eliminar fragmentação externa."
 
@@ -1304,16 +1569,401 @@ class FileSystem:
                 blk.file_path = f.get_full_path()
                 blk.block_index = b + 1
                 blk.occupied_bytes = bytes_in_block
+                blk.raw_data = f"CONTIGUOUS:{f.get_full_path()}:{b + 1}:{bytes_in_block}"
                 blk.details = f"'{f.get_full_path()}' (Bloco {b + 1} - {bytes_in_block} bytes ocupados)"
+                f.block_hashes[b_id] = blk.compute_hash()
 
         return "Disco compactado com sucesso! Fragmentação externa eliminada."
 
     def set_strategy(self, strategy_name: str) -> str:
+        self.require_kernel_mode('set_strategy')
         strat = strategy_name.upper()
         if strat not in ('INDEXED', 'CONTIGUOUS', 'LINKED'):
             raise ValueError("Estratégia inválida. Escolha: INDEXED, CONTIGUOUS, LINKED.")
         self.strategy = strat
         return f"Estratégia física de alocação alterada para: {strat}"
+
+    # ==========================================
+    # MÉTODOS DE SEGURANÇA E PROTEÇÃO (ETAPA 3)
+    # ==========================================
+    def log_security_event(self, message: str):
+        entry = {
+            'timestamp': datetime.now(),
+            'user': self.current_user.username if self.current_user else 'sistema',
+            'group': self.current_user.group if self.current_user else 'admin',
+            'mode': self.current_user.mode if self.current_user else 'MODO_KERNEL',
+            'message': message
+        }
+        self.security_logs.append(entry)
+
+    def require_kernel_mode(self, operation_name: str):
+        if self.current_user.mode != 'MODO_KERNEL':
+            msg = (
+                f"[NEGADO]: Operação crítica '{operation_name}' requer privilégios elevados (Modo Kernel / Superusuário/Root).\n"
+                f"Tentativa não autorizada registrada nos logs do sistema."
+            )
+            self.log_security_event(f"[VIOLAÇÃO DE PRIVILÉGIO] Operação crítica '{operation_name}' rejeitada para '{self.current_user.username}' em {self.current_user.mode}.")
+            raise PermissionError(msg)
+
+    def check_permission(self, node: FSNode, action: str) -> tuple:
+        """
+        Verifica a Matriz/ACL de controle de acesso para o usuário atual.
+        action: 'LEITURA' | 'ESCRITA' | 'EXECUÇÃO'
+        Retorna (allowed: bool, report: str)
+        """
+        action = action.upper()
+        act_char = {'LEITURA': 'r', 'ESCRITA': 'w', 'EXECUÇÃO': 'x', 'EXECUCAO': 'x'}.get(action, 'r')
+        act_name = {'LEITURA': 'leitura', 'ESCRITA': 'escrita', 'EXECUÇÃO': 'execução', 'EXECUCAO': 'execução'}.get(action, action.lower())
+
+        user = self.current_user
+        obj_path = node.get_full_path()
+        perms_sym = node.permissions_symbolic
+        perms_oct = node.permissions_octal
+
+        report_header = (
+            f"[SISTEMA DE SEGURANÇA - VERIFICAÇÃO DE ACL]\n"
+            f"Objeto      : {obj_path}\n"
+            f"Proprietário: {node.owner} (Grupo: {node.group})\n"
+            f"Permissões  : {perms_sym} ({perms_oct})\n"
+            f"Ação Pedida : {action} por '{user.username}' (Grupo: {user.group})\n"
+        )
+
+        # 1. Modo Kernel (Superusuário/Root) tem acesso irrestrito
+        if user.mode == 'MODO_KERNEL' or user.username == 'root':
+            return True, report_header + f"\n[PERMITIDO]: Acesso concedido via privilégios de Superusuário (Modo Kernel)."
+
+        # 2. Verificação de Matriz de Acesso / ACL
+        allowed = False
+        if user.username == node.owner:
+            owner_bits = perms_sym[0:3]
+            allowed = (act_char in owner_bits)
+        elif user.group == node.group:
+            group_bits = perms_sym[3:6]
+            allowed = (act_char in group_bits)
+        else:
+            other_bits = perms_sym[6:9]
+            allowed = (act_char in other_bits)
+
+        if allowed:
+            return True, report_header + f"\n[PERMITIDO]: O usuário '{user.username}' possui permissão de {act_name} no objeto '{obj_path}'."
+        else:
+            denial_msg = (
+                f"\n[NEGADO]: O usuário '{user.username}' não possui permissão de {act_name} no objeto '{obj_path}'.\n"
+                f"Tentativa não autorizada registrada nos logs do sistema."
+            )
+            self.log_security_event(
+                f"[FALHA ACL] Ação '{action}' NEGADA para '{user.username}' (Grupo: {user.group}) no objeto '{obj_path}'"
+            )
+            return False, report_header + denial_msg
+
+    def login(self, username: str, password: str) -> str:
+        user = self.user_manager.authenticate(username, password)
+        if not user:
+            self.log_security_event(f"[FALHA DE AUTENTICAÇÃO] Tentativa de login falha para usuário '{username}'")
+            raise PermissionError(f"[FALHA DE AUTENTICAÇÃO]: Senha incorreta ou usuário '{username}' inexistente.")
+        self.current_user = user
+        self.log_security_event(f"[LOGIN SUCESSO] Usuário '{user.username}' logado com sucesso (Modo: {user.mode}).")
+        return f"Autenticado com sucesso. Usuário: '{user.username}' | Grupo: '{user.group}' | Modo: {user.mode}"
+
+    def logout(self) -> str:
+        prev_user = self.current_user.username
+        self.current_user = self.user_manager.get_user('root')
+        self.log_security_event(f"[LOGOUT] Usuário '{prev_user}' desconectado. Modo retornado para Kernel/Root.")
+        return f"Usuário '{prev_user}' desconectado. Sessão retornada para root (MODO_KERNEL)."
+
+    def whoami(self) -> str:
+        return f"Usuário: '{self.current_user.username}' | Grupo: '{self.current_user.group}' | Modo: {self.current_user.mode}"
+
+    def useradd(self, username: str, password: str, group: str = 'users', mode: str = 'MODO_USUARIO') -> str:
+        self.require_kernel_mode('useradd')
+        new_u = self.user_manager.add_user(username, password, group, mode)
+        # Cria diretório home do usuário
+        if not self.resolve_node('/home'):
+            self.mkdir('/home')
+        home_path = f"/home/{new_u.username}"
+        if not self.resolve_node(home_path):
+            h_node = self.mkdir(home_path)
+            h_node.owner = new_u.username
+            h_node.group = new_u.group
+            h_node.set_permissions('750')
+        self.log_security_event(f"[USERADD] Novo usuário '{new_u.username}' cadastrado com hash SHA-256 no grupo '{new_u.group}'.")
+        return f"Usuário '{new_u.username}' (UID: {new_u.uid}) criado com sucesso no grupo '{new_u.group}'."
+
+    def groupadd(self, group_name: str) -> str:
+        self.require_kernel_mode('groupadd')
+        gid = self.user_manager.add_group(group_name)
+        self.log_security_event(f"[GROUPADD] Novo grupo '{group_name}' cadastrado (GID: {gid}).")
+        return f"Grupo '{group_name}' (GID: {gid}) criado com sucesso."
+
+    def get_users_status_string(self) -> str:
+        lines = ["[GERENCIAMENTO DE IDENTIDADE - TABELA DE USUÁRIOS E HASHES]"]
+        lines.append(f"{'UID':<6} {'USUÁRIO':<12} {'GRUPO':<10} {'MODO':<14} {'SALT':<18} {'HASH SHA-256 (PREFIXO)'}")
+        lines.append("-" * 75)
+        for u in self.user_manager.users.values():
+            hash_abbr = f"{u.password_hash[:16]}..."
+            lines.append(f"{u.uid:<6} {u.username:<12} {u.group:<10} {u.mode:<14} {u.salt:<18} {hash_abbr}")
+        return "\n".join(lines)
+
+    def get_audit_log_string(self) -> str:
+        lines = ["[LOGS DE AUDITORIA DE SEGURANÇA DO SISTEMA]"]
+        if not self.security_logs:
+            lines.append("Nenhum evento registrado no log de segurança.")
+        else:
+            for entry in self.security_logs[-20:]:
+                t_str = entry['timestamp'].strftime('%Y-%m-%d %H:%M:%S')
+                lines.append(f"[{t_str}] [{entry['user']}@{entry['mode']}] {entry['message']}")
+        return "\n".join(lines)
+
+    def chmod(self, path_str: str, mode: str) -> str:
+        node = self.resolve_node(path_str)
+        if not node:
+            raise ValueError(f"Caminho não encontrado: '{path_str}'")
+
+        if self.current_user.mode != 'MODO_KERNEL' and self.current_user.username != node.owner:
+            msg = f"[NEGADO]: Apenas o proprietário ('{node.owner}') ou o superusuário (root) pode alterar permissões."
+            self.log_security_event(f"[FALHA CHMOD] Tentativa não autorizada de alterar permissões em '{path_str}' por '{self.current_user.username}'.")
+            raise PermissionError(msg)
+
+        node.set_permissions(mode)
+        self.log_security_event(f"[CHMOD] Permissões de '{path_str}' alteradas para {node.permissions_symbolic} ({node.permissions_octal}) por '{self.current_user.username}'.")
+        return f"Permissões de '{path_str}' alteradas para {node.permissions_symbolic} ({node.permissions_octal})."
+
+    def chown(self, path_str: str, new_owner: str, new_group: str = None) -> str:
+        self.require_kernel_mode('chown')
+        node = self.resolve_node(path_str)
+        if not node:
+            raise ValueError(f"Caminho não encontrado: '{path_str}'")
+
+        if new_owner.strip().lower() not in self.user_manager.users:
+            raise ValueError(f"Usuário '{new_owner}' não cadastrado no sistema.")
+        node.owner = new_owner.strip().lower()
+
+        if new_group:
+            if new_group.strip().lower() not in self.user_manager.groups:
+                raise ValueError(f"Grupo '{new_group}' não cadastrado no sistema.")
+            node.group = new_group.strip().lower()
+
+        self.log_security_event(f"[CHOWN] Proprietário de '{path_str}' alterado para '{node.owner}:{node.group}' por root.")
+        return f"Proprietário de '{path_str}' alterado para '{node.owner}' (Grupo: '{node.group}')."
+
+    def encrypt_file(self, path_str: str, key: str) -> str:
+        node = self.resolve_node(path_str)
+        if not node:
+            raise ValueError(f"Arquivo não encontrado: '{path_str}'")
+        if node.is_directory:
+            raise ValueError(f"'{path_str}' é um diretório, não um arquivo.")
+
+        allowed_r, rep_r = self.check_permission(node, 'LEITURA')
+        if not allowed_r:
+            raise PermissionError(rep_r)
+        allowed_w, rep_w = self.check_permission(node, 'ESCRITA')
+        if not allowed_w:
+            raise PermissionError(rep_w)
+
+        if node.encrypted:
+            raise ValueError(f"Arquivo '{path_str}' já está criptografado.")
+        if not key:
+            raise ValueError("A chave de criptografia não pode ser vazia.")
+
+        plaintext = node.content or f"[Dados de {node.name}]"
+        plain_bytes = plaintext.encode('utf-8')
+        cipher_bytes = cipher_encrypt_decrypt(plain_bytes, key)
+        hex_cipher = cipher_bytes.hex().upper()
+
+        node.encrypted = True
+        node.raw_plaintext = plaintext
+        node.encryption_key_hash = hashlib.sha256(key.encode('utf-8')).hexdigest()
+        node.content = f"0x{hex_cipher}"
+
+        # Gravação física nos blocos do disco simulado
+        short_hex = hex_cipher[:7]
+        display_cipher = f"0x{short_hex}... (Encrypted Ciphertext)"
+
+        for idx, b_id in enumerate(node.data_blocks):
+            blk = self.disk.blocks[b_id]
+            blk.raw_data = hex_cipher
+            blk.tag = '[DADO_CRIP]'
+            blk.details = f"'{node.get_full_path()}' [CRIPTOGRAFADO] (Bloco {idx + 1})"
+            node.block_hashes[b_id] = blk.compute_hash()
+
+        # Atualiza no RAID e SSD
+        self.raid.write_file(node.get_full_path(), node.size, hex_cipher)
+        needed_pages = max(1, math.ceil(node.size / self.ssd.page_size))
+        self.ssd.write_pages(node.get_full_path(), needed_pages)
+
+        self.log_security_event(f"[CRIPTOGRAFIA] Arquivo '{node.get_full_path()}' criptografado com sucesso pelo usuário '{self.current_user.username}'.")
+
+        return (
+            f"Arquivo '{node.get_full_path()}' criptografado com sucesso.\n"
+            f"Conteúdo gravado nos blocos físicos: \"{display_cipher}\""
+        )
+
+    def decrypt_file(self, path_str: str, key: str) -> str:
+        node = self.resolve_node(path_str)
+        if not node:
+            raise ValueError(f"Arquivo não encontrado: '{path_str}'")
+        if node.is_directory:
+            raise ValueError(f"'{path_str}' é um diretório, não um arquivo.")
+
+        allowed_r, rep_r = self.check_permission(node, 'LEITURA')
+        if not allowed_r:
+            raise PermissionError(rep_r)
+        allowed_w, rep_w = self.check_permission(node, 'ESCRITA')
+        if not allowed_w:
+            raise PermissionError(rep_w)
+
+        if not node.encrypted:
+            raise ValueError(f"Arquivo '{path_str}' não está criptografado.")
+
+        key_hash = hashlib.sha256(key.encode('utf-8')).hexdigest()
+        if key_hash != node.encryption_key_hash:
+            self.log_security_event(f"[FALHA DECRIPT] Tentativa com chave incorreta em '{path_str}' por '{self.current_user.username}'.")
+            raise PermissionError("Chave de descriptografia inválida!")
+
+        restored_plain = node.raw_plaintext or ''
+        node.content = restored_plain
+        node.encrypted = False
+        node.encryption_key_hash = None
+        node.raw_plaintext = None
+
+        for idx, b_id in enumerate(node.data_blocks):
+            blk = self.disk.blocks[b_id]
+            blk.raw_data = restored_plain
+            blk.tag = '[DADO]'
+            blk.details = f"'{node.get_full_path()}' (Bloco {idx + 1} - {blk.occupied_bytes} bytes ocupados)"
+            node.block_hashes[b_id] = blk.compute_hash()
+
+        self.log_security_event(f"[DESCRIPTOGRAFIA] Arquivo '{node.get_full_path()}' descriptografado com sucesso.")
+
+        return (
+            f"Arquivo '{node.get_full_path()}' descriptografado com sucesso.\n"
+            f"Conteúdo restaurado: \"{restored_plain}\""
+        )
+
+    def antivirus_scan(self, path_str: str = '/') -> str:
+        start_node = self.resolve_node(path_str)
+        if not start_node:
+            raise ValueError(f"Caminho não encontrado para varredura: '{path_str}'")
+
+        if start_node.is_directory:
+            files = self.get_all_files(start_node)
+        else:
+            files = [start_node]
+
+        output_lines = [
+            "[MÓDULO DE SEGURANÇA - VARREDURA DE INTEGRIDADE]",
+            f"Analisando {len(files)} arquivos em busca de assinaturas maliciosas e hashes corrompidos..."
+        ]
+
+        malicious_signatures = [
+            ('TROJAN_PAYLOAD', 'Trojan.Generic.SO'),
+            ('RANSOMWARE_PAYLOAD', 'Ransomware.Cryptor.SO'),
+            ('MALWARE_ROOTKIT', 'Rootkit.KernelHook.SO'),
+            ('BACKDOOR_SHELL', 'Backdoor.ShellAccess.SO'),
+            ('VIRUS_INFECTOR', 'Virus.FileInfector.SO')
+        ]
+
+        alerts_count = 0
+        threats_count = 0
+
+        for f in files:
+            full_p = f.get_full_path()
+            content_str = str(f.content or '')
+
+            # 1. Checagem de assinaturas maliciosas
+            found_sig = None
+            for sig_name, sig_label in malicious_signatures:
+                if sig_name in content_str:
+                    found_sig = (sig_name, sig_label)
+                    break
+
+            if found_sig:
+                threats_count += 1
+                output_lines.append(f"- {full_p:<24} : [AMEAÇA DETECTADA] Assinatura maliciosa '{found_sig[0]}' ({found_sig[1]})!")
+                self.log_security_event(f"[ANTIVIRUS] Ameaça detectada em '{full_p}': {found_sig[0]}")
+                continue
+
+            # 2. Checagem de integridade dos blocos físicos
+            hash_corrupted = False
+            for b_id in f.data_blocks:
+                official_hash = f.block_hashes.get(b_id)
+                current_hash = self.disk.blocks[b_id].compute_hash()
+                if official_hash is not None and current_hash != official_hash:
+                    hash_corrupted = True
+                    break
+
+            if hash_corrupted:
+                alerts_count += 1
+                output_lines.append(f"- {full_p:<24} : [ALERTA] Hash do bloco difere do registro oficial!")
+                output_lines.append("Resultado: Possível modificação direta não autorizada no bloco do disco.")
+                self.log_security_event(f"[INTEGRIDADE] Alerta de adulteração no bloco físico de '{full_p}'.")
+            else:
+                if f.encrypted:
+                    output_lines.append(f"- {full_p:<24} : [OK - Criptografado e Íntegro]")
+                else:
+                    output_lines.append(f"- {full_p:<24} : [OK - Íntegro]")
+
+        return "\n".join(output_lines)
+
+    def tamper_block(self, block_id: int, new_raw_data: str = "DADO_ADULTERADO_DIRETAMENTE") -> str:
+        self.require_kernel_mode('tamper_block')
+        if block_id < 0 or block_id >= self.disk.total_blocks:
+            raise ValueError(f"ID de bloco inválido: {block_id}")
+        self.disk.blocks[block_id].raw_data = new_raw_data
+        self.disk.blocks[block_id].details += " [ADULTERADO]"
+        self.log_security_event(f"[ADULTERAÇÃO FÍSICA] Bloco {block_id} modificado diretamente em baixo nível.")
+        return f"Bloco {block_id:02d} adulterado diretamente no disco físico (bypass do sistema de arquivos)."
+
+    def infect_file(self, path_str: str, signature: str = 'TROJAN_PAYLOAD') -> str:
+        self.require_kernel_mode('infect_file')
+        node = self.resolve_node(path_str)
+        if not node or node.is_directory:
+            raise ValueError(f"Arquivo inválido para infecção: '{path_str}'")
+        node.content += f" [{signature}]"
+        self.log_security_event(f"[INFECÇÃO SIMULADA] Assinatura '{signature}' injetada no arquivo '{path_str}'.")
+        return f"Assinatura maliciosa '{signature}' injetada em '{path_str}'."
+
+    def init_stage3_sample_files(self):
+        """
+        Inicializa o ambiente padrão da ETAPA 3 conforme os cenários dos Exemplos 3.1 e 3.2:
+        - /sistema/config.sys (root:admin, 750)
+        - /sistema/logs/app.log (root:admin, 644)
+        - /home/carlos/segredo.txt (carlos:devs, 644)
+        """
+        prev_user = self.current_user
+        self.current_user = self.user_manager.get_user('root')
+
+        try:
+            if not self.resolve_node('/sistema'):
+                self.mkdir('/sistema')
+            if not self.resolve_node('/sistema/config.sys'):
+                cfg = self.create_file('/sistema/config.sys', 4096, content="[CONFIGURAÇÃO DO SISTEMA OPERACIONAL - ACESSO RESTRITO]")
+                cfg.owner = 'root'
+                cfg.group = 'admin'
+                cfg.set_permissions('750')
+
+            if not self.resolve_node('/sistema/logs'):
+                self.mkdir('/sistema/logs')
+            if not self.resolve_node('/sistema/logs/app.log'):
+                log_f = self.create_file('/sistema/logs/app.log', 4096, content="[LOGS DO SISTEMA OPERACIONAL]")
+                log_f.owner = 'root'
+                log_f.group = 'admin'
+                log_f.set_permissions('644')
+
+            if not self.resolve_node('/home'):
+                self.mkdir('/home')
+            if not self.resolve_node('/home/carlos'):
+                c_dir = self.mkdir('/home/carlos')
+                c_dir.owner = 'carlos'
+                c_dir.group = 'devs'
+                c_dir.set_permissions('750')
+            if not self.resolve_node('/home/carlos/segredo.txt'):
+                sec = self.create_file('/home/carlos/segredo.txt', 4096, content="Segredo confidencial do Carlos - Dados do projeto.")
+                sec.owner = 'carlos'
+                sec.group = 'devs'
+                sec.set_permissions('644')
+        finally:
+            self.current_user = prev_user
 
 # ==========================================
 # CENÁRIOS DE DEMONSTRAÇÃO (ETAPAS 1 E 2)
@@ -1347,18 +1997,60 @@ def run_stage2_demo(fs: FileSystem):
     fs.ssd.write_pages("/dados/planilha.csv", 4)
     print(fs.ssd.get_status_string())
 
+def run_stage3_demo(fs: FileSystem):
+    print("\n" + "=" * 70)
+    print(">>> DEMONSTRAÇÃO DE ETAPA 3: SEGURANÇA E PROTEÇÃO <<<")
+    print("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva")
+    print("=" * 70 + "\n")
+
+    fs.init_stage3_sample_files()
+
+    print("[EXEMPLO 3.1 — Autenticação e Verificação de Matriz/ACL]")
+    print("> login --user carlos")
+    print("Senha: **********")
+    auth_msg = fs.login('carlos', 'senha123')
+    print(auth_msg)
+    print()
+
+    print("> read_file /sistema/config.sys")
+    try:
+        fs.read_file("/sistema/config.sys")
+    except PermissionError as e:
+        print(e)
+    print()
+
+    print("-" * 70 + "\n")
+
+    print("[EXEMPLO 3.2 — Criptografia de Conteúdo e Anti-Vírus Simulado]")
+    print("> encrypt_file /home/carlos/segredo.txt --key \"MinhaChave123\"")
+    enc_out = fs.encrypt_file("/home/carlos/segredo.txt", "MinhaChave123")
+    print(enc_out)
+    print()
+
+    # Simula modificação direta não autorizada no bloco de /sistema/logs/app.log
+    app_log = fs.resolve_node("/sistema/logs/app.log")
+    if app_log and app_log.data_blocks:
+        target_b = app_log.data_blocks[0]
+        fs.disk.blocks[target_b].raw_data = "MODIFICACAO_DIRETA_NO_BLOCO_SEM_PASSAR_PELO_FS"
+
+    print("> antivirus_scan /")
+    scan_out = fs.antivirus_scan("/")
+    print(scan_out)
+
 def run_full_demo(fs: FileSystem):
     print("\n" + "=" * 70)
-    print(">>> DEMONSTRAÇÃO COMPLETA: ETAPA 1 E ETAPA 2 <<<")
+    print(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2 E 3 <<<")
     print("=" * 70 + "\n")
 
     print("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---")
     print("> mkdir /sistema")
-    fs.mkdir("/sistema")
-    print("> mkdir /sistema/logs")
-    fs.mkdir("/sistema/logs")
-    print("> create /sistema/logs/app.log --size 10KB")
-    fs.create_file("/sistema/logs/app.log", 10 * 1024)
+    if not fs.resolve_node('/sistema'):
+        fs.mkdir("/sistema")
+    if not fs.resolve_node('/sistema/logs'):
+        fs.mkdir("/sistema/logs")
+    if not fs.resolve_node('/sistema/logs/app.log'):
+        print("> create /sistema/logs/app.log --size 10KB")
+        fs.create_file("/sistema/logs/app.log", 10 * 1024)
 
     print("\n[Exemplo 1.1 — Exibição da Árvore Hierárquica]:")
     print(fs.get_tree_string())
@@ -1367,6 +2059,7 @@ def run_full_demo(fs: FileSystem):
     print(fs.get_disk_status_string(True))
 
     run_stage2_demo(fs)
+    run_stage3_demo(fs)
 
 # ==========================================
 # INTERFACE DE LINHA DE COMANDO (CLI / REPL)
@@ -1416,20 +2109,23 @@ def parse_write_file_cmd(raw_line: str):
 
 def start_cli():
     fs = FileSystem()
+    fs.init_stage3_sample_files()
+
     banner = """
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS & ENTRADA/SAÍDA (ETAPAS 1 E 2)
+  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S & SEGURANÇA (ETAPAS 1, 2 E 3)
   Sistemas Operacionais - Prof. Douglas Veras e Silva
 ======================================================================
 Comandos da ETAPA 1 (Sistema de Arquivos):
   mkdir <caminho>                   - Cria diretório
   create <caminho> --size <tam>     - Cria arquivo com tamanho
   read <caminho>                    - Lê arquivo
+  read_file <caminho>               - Lê arquivo (com verificação de ACL)
   update <caminho> --size <tam>     - Atualiza tamanho de arquivo
   rm <caminho>                      - Remove arquivo ou pasta
   cd <caminho>                      - Navega entre diretórios
   pwd                               - Exibe caminho atual
-  ls [caminho]                      - Lista itens
+  ls [caminho]                      - Lista itens (com permissões e donos)
   tree                              - Exibe árvore do sistema
   fs_status [--details]             - Mapa físico e relatório de fragmentação
   strategy <indexed|contiguous|linked> - Alterna estratégia física
@@ -1447,8 +2143,27 @@ Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
   raid_recover <disco_id>           - Reconstrói e recupera disco via XOR
   ssd_status                        - Exibe blocos, páginas e Wear Leveling do SSD
   ssd_write <caminho> [num_páginas] - Simula escritas e desgaste em SSD
-  demo                              - Executa demonstração completa (Etapas 1 e 2)
+
+Comandos da ETAPA 3 (Segurança, Privilégios, ACL, Criptografia & Anti-Vírus):
+  login --user <usr> [--password <pwd>] - Autentica usuário no sistema
+  logout                                - Desconecta usuário atual (retorna ao root)
+  whoami                                - Exibe usuário ativo, grupo e modo de privilégio
+  chmod <750|rwxr-x---> <caminho>       - Altera permissões de arquivo/diretório
+  chown <dono>[:<grupo>] <caminho>      - Altera proprietário e grupo do objeto
+  encrypt_file <caminho> --key <chave>  - Criptografa conteúdo em repouso nos blocos
+  decrypt_file <caminho> --key <chave>  - Descriptografa conteúdo com a chave
+  antivirus_scan [caminho]              - Varredura de integridade (hashes e assinaturas)
+  tamper_block <id> [dado]              - Simula adulteração não autorizada no bloco de disco
+  infect_file <caminho> [assinatura]    - Injeta assinatura maliciosa para teste
+  useradd <usr> [--group <g>] [--password <p>] - Cadastra novo usuário com hash + salt
+  groupadd <grupo>                      - Cadastra novo grupo
+  users                                 - Lista usuários e grupos cadastrados
+  audit_log                             - Exibe histórico de auditoria de segurança
+
+Demonstrações Automatizadas:
+  demo                              - Executa demonstração completa (Etapas 1, 2 e 3)
   demo2                             - Executa demonstração focada na Etapa 2
+  demo3                             - Executa demonstração focada na Etapa 3
   help                              - Exibe esta ajuda
   exit                              - Encerra o simulador
 ======================================================================
@@ -1472,14 +2187,215 @@ Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
             elif cmd == 'help':
                 print(banner)
 
-            # --- COMANDOS ETAPA 2 ---
+            # --- COMANDOS ETAPA 3 (Segurança e Proteção) ---
+            elif cmd == 'login':
+                user_arg = None
+                pass_arg = None
+                i = 0
+                while i < len(args):
+                    if args[i] == '--user' and i + 1 < len(args):
+                        user_arg = args[i + 1]
+                        i += 1
+                    elif args[i] == '--password' and i + 1 < len(args):
+                        pass_arg = args[i + 1]
+                        i += 1
+                    elif not args[i].startswith('-'):
+                        if not user_arg:
+                            user_arg = args[i]
+                        elif not pass_arg:
+                            pass_arg = args[i]
+                    i += 1
+                if not user_arg:
+                    print("Uso: login --user <usuario> [--password <senha>]")
+                    continue
+                if not pass_arg:
+                    try:
+                        import getpass
+                        pass_arg = getpass.getpass("Senha: ")
+                    except Exception:
+                        pass_arg = input("Senha: ")
+                try:
+                    res = fs.login(user_arg, pass_arg)
+                    print(res)
+                except PermissionError as pe:
+                    print(pe)
+
+            elif cmd == 'logout':
+                print(fs.logout())
+
+            elif cmd == 'whoami':
+                print(fs.whoami())
+
+            elif cmd == 'chmod':
+                if len(args) < 2:
+                    print("Uso: chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)")
+                    continue
+                mode = args[0]
+                path = args[1]
+                try:
+                    print(fs.chmod(path, mode))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'chown':
+                if len(args) < 2:
+                    print("Uso: chown <usuario>[:<grupo>] <caminho>")
+                    continue
+                target_owner = args[0]
+                path = args[1]
+                new_grp = None
+                if ':' in target_owner:
+                    target_owner, new_grp = target_owner.split(':', 1)
+                try:
+                    print(fs.chown(path, target_owner, new_grp))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'encrypt_file':
+                path = None
+                key = None
+                i = 0
+                while i < len(args):
+                    if args[i] == '--key' and i + 1 < len(args):
+                        key = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--key='):
+                        key = args[i].split('=', 1)[1]
+                    elif not args[i].startswith('-'):
+                        if not path:
+                            path = args[i]
+                        elif not key:
+                            key = args[i]
+                    i += 1
+                if not path or not key:
+                    print("Uso: encrypt_file <caminho> --key <chave>")
+                    continue
+                try:
+                    print(fs.encrypt_file(path, key))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'decrypt_file':
+                path = None
+                key = None
+                i = 0
+                while i < len(args):
+                    if args[i] == '--key' and i + 1 < len(args):
+                        key = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--key='):
+                        key = args[i].split('=', 1)[1]
+                    elif not args[i].startswith('-'):
+                        if not path:
+                            path = args[i]
+                        elif not key:
+                            key = args[i]
+                    i += 1
+                if not path or not key:
+                    print("Uso: decrypt_file <caminho> --key <chave>")
+                    continue
+                try:
+                    print(fs.decrypt_file(path, key))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd in ('antivirus_scan', 'scan'):
+                target_p = args[0] if args else '/'
+                try:
+                    print(fs.antivirus_scan(target_p))
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'tamper_block':
+                if not args or not args[0].isdigit():
+                    print("Uso: tamper_block <bloco_id> [novo_conteudo]")
+                    continue
+                b_id = int(args[0])
+                raw_d = args[1] if len(args) > 1 else "DADO_ADULTERADO_DIRETAMENTE"
+                try:
+                    print(fs.tamper_block(b_id, raw_d))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'infect_file':
+                if not args:
+                    print("Uso: infect_file <caminho> [assinatura]")
+                    continue
+                p = args[0]
+                sig = args[1] if len(args) > 1 else 'TROJAN_PAYLOAD'
+                try:
+                    print(fs.infect_file(p, sig))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'useradd':
+                if not args:
+                    print("Uso: useradd <usuario> [--group <grupo>] [--password <senha>]")
+                    continue
+                usr = args[0]
+                grp = 'users'
+                pwd = '123'
+                i = 1
+                while i < len(args):
+                    if args[i] == '--group' and i + 1 < len(args):
+                        grp = args[i + 1]
+                        i += 1
+                    elif args[i] == '--password' and i + 1 < len(args):
+                        pwd = args[i + 1]
+                        i += 1
+                    i += 1
+                try:
+                    print(fs.useradd(usr, pwd, grp))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'groupadd':
+                if not args:
+                    print("Uso: groupadd <grupo>")
+                    continue
+                try:
+                    print(fs.groupadd(args[0]))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'users':
+                print(fs.get_users_status_string())
+
+            elif cmd in ('audit_log', 'audit'):
+                print(fs.get_audit_log_string())
+
+            elif cmd == 'demo3':
+                run_stage3_demo(fs)
+
+            # --- COMANDOS ETAPA 2 (E/S, Escalonamento & RAID) ---
             elif cmd == 'write_file':
                 path, content, size, tracks = parse_write_file_cmd(line)
                 if not path:
                     print("Uso: write_file <caminho> [\"conteudo\"] [--size <tam>] [--tracks <t1,t2,...>]")
                     continue
-                result = fs.write_file(path, content=content, size_bytes=size, pending_tracks=tracks, test_failure=True)
-                print(result)
+                try:
+                    result = fs.write_file(path, content=content, size_bytes=size, pending_tracks=tracks, test_failure=True)
+                    print(result)
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             elif cmd == 'disk_schedule':
                 tracks = []
@@ -1514,20 +2430,32 @@ Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
                     continue
                 lvl = args[0]
                 n_disks = int(args[1]) if len(args) > 1 and args[1].isdigit() else None
-                fs.raid.set_level(lvl, n_disks)
-                print(f"Arranjo RAID configurado para: {fs.raid.level} com {fs.raid.num_disks} discos.")
+                try:
+                    fs.require_kernel_mode('raid_config')
+                    fs.raid.set_level(lvl, n_disks)
+                    print(f"Arranjo RAID configurado para: {fs.raid.level} com {fs.raid.num_disks} discos.")
+                except PermissionError as pe:
+                    print(pe)
 
             elif cmd == 'raid_fail':
                 if not args or not args[0].isdigit():
                     print("Uso: raid_fail <disco_id>")
                     continue
-                print(fs.raid.fail_disk(int(args[0])))
+                try:
+                    fs.require_kernel_mode('raid_fail')
+                    print(fs.raid.fail_disk(int(args[0])))
+                except PermissionError as pe:
+                    print(pe)
 
             elif cmd == 'raid_recover':
                 if not args or not args[0].isdigit():
                     print("Uso: raid_recover <disco_id>")
                     continue
-                print(fs.raid.recover_disk(int(args[0])))
+                try:
+                    fs.require_kernel_mode('raid_recover')
+                    print(fs.raid.recover_disk(int(args[0])))
+                except PermissionError as pe:
+                    print(pe)
 
             elif cmd == 'ssd_status':
                 print(fs.ssd.get_status_string())
@@ -1544,13 +2472,18 @@ Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
             elif cmd == 'demo':
                 run_full_demo(fs)
 
-            # --- COMANDOS ETAPA 1 ---
+            # --- COMANDOS ETAPA 1 (Sistema de Arquivos) ---
             elif cmd == 'mkdir':
                 if not args:
                     print("Uso: mkdir <caminho>")
                     continue
-                fs.mkdir(args[0])
-                print(f"Diretório criado: {args[0]}")
+                try:
+                    fs.mkdir(args[0])
+                    print(f"Diretório criado: {args[0]}")
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             elif cmd == 'create':
                 if not args:
@@ -1564,21 +2497,33 @@ Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
                         size = parse_size(args[i + 1])
                         i += 1
                     i += 1
-                created = fs.create_file(path, size)
-                print(f"Arquivo '{created.get_full_path()}' criado com sucesso ({format_size(created.size)}).")
+                try:
+                    created = fs.create_file(path, size)
+                    print(f"Arquivo '{created.get_full_path()}' criado com sucesso ({format_size(created.size)}).")
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
-            elif cmd in ('read', 'cat'):
+            elif cmd in ('read', 'cat', 'read_file'):
                 if not args:
-                    print("Uso: read <caminho>")
+                    print(f"Uso: {cmd} <caminho>")
                     continue
-                info = fs.read_file(args[0])
-                print(f"--- [ARQUIVO: {info['path']}] ---")
-                print(f"Tamanho       : {info['size']} bytes ({info['formatted_size']})")
-                if info['inode_block'] is not None:
-                    print(f"Bloco Inode   : Bloco {info['inode_block']:02d}")
-                blocks_str = ", ".join(f"Bloco {b:02d}" for b in info['data_blocks']) or "Nenhum"
-                print(f"Blocos de Dado: {blocks_str}")
-                print(f"Conteúdo      : {info['content']}")
+                try:
+                    info = fs.read_file(args[0])
+                    print(f"--- [ARQUIVO: {info['path']}] ---")
+                    print(f"Proprietário  : {info['owner']} (Grupo: {info['group']}) | Permissões: {info['permissions']}")
+                    print(f"Tamanho       : {info['size']} bytes ({info['formatted_size']})")
+                    if info['inode_block'] is not None:
+                        print(f"Bloco Inode   : Bloco {info['inode_block']:02d}")
+                    blocks_str = ", ".join(f"Bloco {b:02d}" for b in info['data_blocks']) or "Nenhum"
+                    print(f"Blocos de Dado: {blocks_str}")
+                    print(f"Criptografado : {'SIM' if info['encrypted'] else 'NÃO'}")
+                    print(f"Conteúdo      : {info['content']}")
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             elif cmd == 'update':
                 if not args:
@@ -1592,33 +2537,54 @@ Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
                         size = parse_size(args[i + 1])
                         i += 1
                     i += 1
-                fs.update_file(path, size)
-                print(f"Arquivo '{path}' atualizado com sucesso para {format_size(size)}.")
+                try:
+                    fs.update_file(path, size)
+                    print(f"Arquivo '{path}' atualizado com sucesso para {format_size(size)}.")
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             elif cmd in ('rm', 'delete'):
                 if not args:
                     print("Uso: rm <caminho>")
                     continue
-                fs.delete(args[0])
-                print(f"Item '{args[0]}' removido com sucesso.")
+                try:
+                    fs.delete(args[0])
+                    print(f"Item '{args[0]}' removido com sucesso.")
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             elif cmd == 'cd':
                 target = args[0] if args else '/'
-                new_p = fs.cd(target)
-                print(f"Diretório atual: {new_p}")
+                try:
+                    new_p = fs.cd(target)
+                    print(f"Diretório atual: {new_p}")
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             elif cmd == 'pwd':
                 print(fs.pwd())
 
             elif cmd == 'ls':
                 target = args[0] if args else ''
-                items = fs.list_dir(target)
-                if not items:
-                    print("(Diretório vazio)")
-                else:
-                    for it in items:
-                        t = '<DIR>' if it['is_dir'] else '<ARQ>'
-                        print(f"  {t:<6} {it['name']:<20} {it['formatted_size']}")
+                try:
+                    items = fs.list_dir(target)
+                    if not items:
+                        print("(Diretório vazio)")
+                    else:
+                        for it in items:
+                            t = '<DIR>' if it['is_dir'] else '<ARQ>'
+                            crip_tag = ' [CRIP]' if it.get('encrypted') else ''
+                            print(f"  {it.get('permissions', 'rw-r--r--')} {it.get('owner', 'root'):<8} {it.get('group', 'admin'):<8} {t:<6} {it['name']:<20} {it['formatted_size']}{crip_tag}")
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             elif cmd == 'tree':
                 print(fs.get_tree_string())
@@ -1630,10 +2596,20 @@ Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
                 if not args:
                     print(f"Estratégia atual: {fs.strategy} (Opções: INDEXED, CONTIGUOUS, LINKED)")
                 else:
-                    print(fs.set_strategy(args[0]))
+                    try:
+                        print(fs.set_strategy(args[0]))
+                    except PermissionError as pe:
+                        print(pe)
+                    except Exception as e:
+                        print(f"[ERRO]: {e}")
 
             elif cmd in ('compact', 'defrag'):
-                print(fs.compact_disk())
+                try:
+                    print(fs.compact_disk())
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
 
             else:
                 print(f"Comando desconhecido: '{cmd}'. Digite 'help' para ajuda.")
@@ -1648,5 +2624,8 @@ if __name__ == '__main__':
     elif len(sys.argv) > 1 and sys.argv[1] in ('demo2', '--demo2'):
         fs = FileSystem()
         run_stage2_demo(fs)
+    elif len(sys.argv) > 1 and sys.argv[1] in ('demo3', '--demo3'):
+        fs = FileSystem()
+        run_stage3_demo(fs)
     else:
         start_cli()
