@@ -1,6 +1,6 @@
 const { FileSystem, DiskScheduler, RAIDArray, SSDManager } = require('./simulator');
 
-console.log("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (NODE.JS - ETAPAS 1, 2 E 3) ===");
+console.log("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (NODE.JS - ETAPAS 1, 2, 3 E 4) ===");
 
 const fs = new FileSystem();
 
@@ -292,4 +292,118 @@ if (!auditReport.includes("[FALHA ACL]")) throw new Error("Log de falha ACL ause
 if (!auditReport.includes("[CRIPTOGRAFIA]")) throw new Error("Log de criptografia ausente");
 console.log("  -> Trilha de Auditoria e Logs de Segurança: OK!");
 
-console.log("\n=== TODOS OS 13 TESTES PASSARAM COM 100% DE SUCESSO! ===");
+// ---------------------------------------------------------
+// TESTE 14: Modelo de Alocação Híbrida - Área Reservada Contígua (Exemplo 4.1)
+// ---------------------------------------------------------
+console.log("\n[TESTE 14] Modelo de Alocação Híbrida - Área Reservada Contígua:");
+const fs4 = new FileSystem();
+fs4.initStage4SampleEnvironment();
+
+const outKd = fs4.createProcess("Kernel_DiskDriver", 512 * 1024, "critical");
+if (!outKd.includes("[1.0 MB até 1.5 MB] (512 KB)")) throw new Error("Alocação de Kernel_DiskDriver incorreta");
+
+const outNet = fs4.createProcess("Kernel_NetDriver", 1024 * 1024, "critical");
+if (!outNet.includes("[1.5 MB até 2.5 MB] (1024 KB)")) throw new Error("Alocação de Kernel_NetDriver incorreta");
+
+const outCrypto = fs4.createProcess("Kernel_CryptoEngine", 512 * 1024, "critical");
+if (!outCrypto.includes("[2.5 MB até 3.0 MB] (512 KB)")) throw new Error("Alocação de Kernel_CryptoEngine incorreta");
+
+const outTerm = fs4.terminateProcess("Kernel_NetDriver");
+if (!outTerm.includes("Processo 'Kernel_NetDriver' finalizado")) throw new Error("Mensagem de encerramento incorreta");
+if (!outTerm.includes("Área de 1024 KB no intervalo [1.5 MB a 2.5 MB] liberada")) throw new Error("Intervalo liberado incorreto");
+console.log("  -> Alocação e liberação contígua na Área Reservada: OK!");
+
+// ---------------------------------------------------------
+// TESTE 15: Diagnóstico de Fragmentação Externa e Compactação (Exemplo 4.1)
+// ---------------------------------------------------------
+console.log("\n[TESTE 15] Diagnóstico de Fragmentação Externa e Compactação:");
+const statusRes = fs4.memoryStatus("--reserved");
+if (!statusRes.includes("FRAGMENTO LIVRE 1")) throw new Error("Fragmento livre 1 não detectado");
+if (!statusRes.includes("FRAGMENTO LIVRE 2")) throw new Error("Fragmento livre 2 não detectado");
+if (!statusRes.includes("Total de Memória Livre na Área Reservada : 2048 KB (2.0 MB)")) throw new Error("Total livre incorreto");
+if (!statusRes.includes("Maior Bloco Contíguo Disponível          : 1024 KB (1.0 MB)")) throw new Error("Maior bloco incorreto");
+if (!statusRes.includes("Fragmentação Externa Detectada           : SIM (2 fragmentos não contíguos)")) throw new Error("Diagnóstico de fragmentação externa incorreto");
+if (!statusRes.includes("Status: Uma requisição contígua de 1536 KB falhará por ausência de bloco único.")) throw new Error("Status de falha por bloco único incorreto");
+
+let failedExt = false;
+try {
+    fs4.createProcess("Kernel_BigDriver", 1536 * 1024, "critical");
+} catch (e) {
+    failedExt = true;
+    if (!e.message.includes("Fragmentação Externa")) throw new Error("Exceção não indicou fragmentação externa");
+}
+if (!failedExt) throw new Error("Alocação contígua maior que o bloco contíguo disponível deveria ter falhado");
+
+const compactRes = fs4.memoryCompact("--reserved");
+if (!compactRes.includes("[EXECUTANDO COMPACTAÇÃO DA ÁREA RESERVADA DA RAM]")) throw new Error("Header de compactação ausente");
+if (!compactRes.includes("Mapeamento de 'Kernel_CryptoEngine': [2.5 MB a 3.0 MB] -> Ajustado para: [1.5 MB a 2.0 MB]")) throw new Error("Realocação de Kernel_CryptoEngine incorreta");
+if (!compactRes.includes("[2.0 MB - 4.0 MB] : Bloco Livre Contíguo (2048 KB) [LIVRE]")) throw new Error("Bloco livre consolidado ausente");
+if (!compactRes.includes("Resultado: Fragmentação externa eliminada. Maior bloco contíguo: 2048 KB.")) throw new Error("Resultado de eliminação ausente");
+console.log("  -> Diagnóstico de Fragmentação Externa e Compactação: OK!");
+
+// ---------------------------------------------------------
+// TESTE 16: Memória Virtual Paginada e Fragmentação Interna (Exemplo 4.2)
+// ---------------------------------------------------------
+console.log("\n[TESTE 16] Memória Virtual Paginada e Fragmentação Interna:");
+const outNav = fs4.createProcess("App_Navegador", 10 * 1024, "normal");
+if (!outNav.includes("Tamanho do Processo : 10 KB (10240 Bytes)")) throw new Error("Tamanho do processo incorreto");
+if (!outNav.includes("Tamanho da Página   : 4 KB (4096 Bytes)")) throw new Error("Tamanho da página incorreto");
+if (!outNav.includes("Cálculo de Páginas  : 10 KB / 4 KB = 2.5 -> Requer 3 Páginas Lógicas (Páginas 0, 1 e 2).")) throw new Error("Cálculo de páginas incorreto");
+if (!outNav.includes("Página Lógica 0 : 4096 Bytes ocupados (100%)")) throw new Error("Página 0 incorreta");
+if (!outNav.includes("Página Lógica 1 : 4096 Bytes ocupados (100%)")) throw new Error("Página 1 incorreta");
+if (!outNav.includes("Página Lógica 2 : 2048 Bytes ocupados (50% de uso)")) throw new Error("Página 2 incorreta");
+if (!outNav.includes("Fragmentação Interna Total: 2048 Bytes de desperdício na Página Lógica 2.")) throw new Error("Fragmentação interna incorreta");
+if (!outNav.includes("Status: Tabela de Páginas gerada sem alocar molduras na RAM (Alocação por demanda).")) throw new Error("Status de alocação por demanda ausente");
+console.log("  -> Cálculo de páginas e fragmentação interna: OK!");
+
+// ---------------------------------------------------------
+// TESTE 17: Tradução de Endereços Lógicos -> Físicos (Exemplo 4.2)
+// ---------------------------------------------------------
+console.log("\n[TESTE 17] Tradução de Endereços Lógicos -> Físicos:");
+const pNav = fs4.memoryManager.processes["App_Navegador"];
+pNav.pages[1].present = true;
+pNav.pages[1].frameId = 12;
+const f12 = fs4.memoryManager.frames[12];
+f12.isFree = false;
+f12.ownerPid = pNav.pid;
+f12.ownerName = pNav.name;
+f12.logicalPage = 1;
+f12.lastAccessedMs = 5;
+
+const transHit = fs4.translateAddress("App_Navegador", 1);
+if (!transHit.includes("Solicitação: Página Lógica 1 -> Mapeada na Moldura Física 12 (RAM Dinâmica) [HIT]")) throw new Error("Tradução HIT falhou");
+
+const transFault = fs4.translateAddress("App_Navegador", 2);
+if (!transFault.includes("Solicitação: Página Lógica 2 -> NÃO ESTÁ NA RAM! [PAGE FAULT]")) throw new Error("Tradução PAGE FAULT falhou");
+console.log("  -> Tradução de endereço com detecção de HIT e PAGE FAULT: OK!");
+
+// ---------------------------------------------------------
+// TESTE 18: Execução de Instrução, Page Fault, Swap e Substituição LRU (Exemplo 4.2)
+// ---------------------------------------------------------
+console.log("\n[TESTE 18] Execução de Instrução, Page Fault e Substituição LRU:");
+const f88 = fs4.memoryManager.frames[88];
+f88.isFree = false;
+f88.ownerPid = 102;
+f88.ownerName = "App_Anterior";
+f88.logicalPage = 0;
+f88.lastAccessedMs = 45;
+
+fs4.memoryManager.activeFrameIds = [12, 88];
+
+const execRes = fs4.executeStep("App_Navegador", "LOAD_DATA Página 2");
+if (!execRes.includes("App_Navegador requisita acesso à Página Lógica 2...")) throw new Error("Requisição de acesso ausente");
+if (!execRes.includes("Consulta Tabela de Páginas -> Página Lógica 2 NÃO ESTÁ NA RAM!")) throw new Error("Consulta negativa ausente");
+if (!execRes.includes("[PAGE FAULT DETECTADO]: Página Lógica 2 ausente na RAM!")) throw new Error("Alerta de page fault ausente");
+if (!execRes.includes("Memória RAM cheia. Executando Substituição de Página (Algoritmo LRU):")) throw new Error("LRU header ausente");
+if (!execRes.includes("- Analisando histórico de acesso: Página Lógica 0 do PID 102 não é usada há 45ms (Mais antiga).")) throw new Error("Análise LRU de idade ausente");
+if (!execRes.includes("- Removendo Página Lógica 0 do PID 102 da RAM -> Salvando no Swap (Disco).")) throw new Error("Swap out ausente");
+if (!execRes.includes("- Carregando Página Lógica 2 do App_Navegador na Moldura Física 88 (RAM Dinâmica).")) throw new Error("Carregamento na moldura 88 ausente");
+if (!execRes.includes("- Tabela de Páginas atualizada: Página Lógica 2 ---> Moldura Física 88.")) throw new Error("Atualização de tabela ausente");
+
+if (!pNav.pages[2].present) throw new Error("Página 2 deveria estar presente na RAM");
+if (pNav.pages[2].frameId !== 88) throw new Error("Página 2 deveria estar na moldura 88");
+if (f88.ownerName !== "App_Navegador") throw new Error("Moldura 88 deveria pertencer a App_Navegador");
+if (f88.logicalPage !== 2) throw new Error("Moldura 88 deveria mapear a página 2");
+console.log("  -> Execução, Page Fault, Evicção LRU e carregamento em moldura: OK!");
+
+console.log("\n=== TODOS OS 18 TESTES PASSARAM COM 100% DE SUCESSO! ===");

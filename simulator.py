@@ -31,6 +31,7 @@ import shlex
 import hashlib
 import hmac
 import secrets
+import time
 from datetime import datetime
 
 # Garante suporte a UTF-8 no Windows terminal
@@ -890,7 +891,524 @@ class UserManager:
         return self.users.get(username.strip().lower())
 
 # ==========================================
-# CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2 E 3)
+# GERENCIAMENTO DE MEMÓRIA REAL E VIRTUAL (ETAPA 4)
+# ==========================================
+class Process:
+    def __init__(self, pid: int, name: str, size_bytes: int, ptype: str = 'normal'):
+        self.pid = pid
+        self.name = name
+        self.size_bytes = size_bytes
+        self.process_type = ptype.lower().strip()
+        self.start_kb = None
+        self.end_kb = None
+        self.pages = {}
+        self.num_pages = math.ceil(size_bytes / 4096) if self.process_type == 'normal' else 0
+        self.internal_fragmentation = 0
+
+    def __repr__(self):
+        return f"<Process {self.pid}:{self.name} ({self.process_type}) {format_size(self.size_bytes)}>"
+
+class PageTableEntry:
+    def __init__(self, logical_page: int, bytes_occupied: int):
+        self.logical_page = logical_page
+        self.frame_id = None
+        self.present = False
+        self.swap_block = None
+        self.last_accessed_ms = 0.0
+        self.reference_bit = 0
+        self.dirty_bit = False
+        self.bytes_occupied = bytes_occupied
+
+class ReservedSegment:
+    def __init__(self, start_kb: int, end_kb: int, is_free: bool = False, process_name: str = None, label: str = None):
+        self.start_kb = start_kb
+        self.end_kb = end_kb
+        self.is_free = is_free
+        self.process_name = process_name
+        self.label = label
+
+    @property
+    def size_kb(self):
+        return self.end_kb - self.start_kb
+
+    @property
+    def start_mb(self):
+        return self.start_kb / 1024.0
+
+    @property
+    def end_mb(self):
+        return self.end_kb / 1024.0
+
+class RAMFrame:
+    def __init__(self, frame_id: int):
+        self.frame_id = frame_id
+        self.is_free = True
+        self.owner_pid = None
+        self.owner_name = None
+        self.logical_page = None
+        self.last_accessed_ms = 0.0
+        self.reference_bit = 0
+        self.dirty = False
+        self.data = ""
+
+class MemoryManager:
+    def __init__(self, fs=None, total_reserved_kb: int = 4096, base_kernel_kb: int = 1024, page_size: int = 4096, num_frames: int = 100):
+        self.fs = fs
+        self.total_reserved_kb = total_reserved_kb
+        self.base_kernel_kb = base_kernel_kb
+        self.page_size = page_size
+        self.num_frames = num_frames
+
+        # Área Reservada / Fixa (Contígua)
+        self.reserved_segments = [
+            ReservedSegment(0, base_kernel_kb, is_free=False, process_name='kernel_base', label='Núcleo Base do SO'),
+            ReservedSegment(base_kernel_kb, total_reserved_kb, is_free=True)
+        ]
+
+        # Tabela Geral de Processos
+        self.processes = {}  # name -> Process
+        self.next_pid = 100
+
+        # Área Dinâmica (Paginada)
+        self.frames = [RAMFrame(i) for i in range(num_frames)]
+        self.active_frame_ids = []
+        self.page_fault_count = 0
+        self.page_hit_count = 0
+        self.page_replacement_algo = 'LRU'
+        self.clock_pointer = 0
+
+    def create_process(self, name: str, size_bytes: int, ptype: str = 'normal') -> str:
+        ptype_clean = ptype.lower().strip()
+        if name in self.processes:
+            raise ValueError(f"Processo '{name}' já existe.")
+
+        pid = self.next_pid
+        self.next_pid += 1
+
+        proc = Process(pid, name, size_bytes, ptype_clean)
+
+        if ptype_clean == 'critical':
+            return self._allocate_critical_process(proc)
+        else:
+            return self._allocate_virtual_process(proc)
+
+    def _allocate_critical_process(self, proc: Process) -> str:
+        req_kb = math.ceil(proc.size_bytes / 1024)
+        found_idx = -1
+
+        for idx, seg in enumerate(self.reserved_segments):
+            if seg.is_free and seg.size_kb >= req_kb:
+                found_idx = idx
+                break
+
+        if found_idx == -1:
+            total_free = sum(s.size_kb for s in self.reserved_segments if s.is_free)
+            if total_free >= req_kb:
+                raise MemoryError(
+                    f"Fragmentação Externa! Existem {total_free} KB livres, mas nenhum bloco contíguo de tamanho {req_kb} KB. "
+                    f"Execute 'memory_compact --reserved'."
+                )
+            raise MemoryError(f"Memória Reservada Insuficiente! Necessários {req_kb} KB, disponíveis {total_free} KB.")
+
+        seg = self.reserved_segments[found_idx]
+        allocated_start = seg.start_kb
+        allocated_end = seg.start_kb + req_kb
+
+        proc.start_kb = allocated_start
+        proc.end_kb = allocated_end
+
+        if seg.size_kb == req_kb:
+            seg.is_free = False
+            seg.process_name = proc.name
+            seg.label = proc.name
+        else:
+            remaining_free = ReservedSegment(allocated_end, seg.end_kb, is_free=True)
+            seg.end_kb = allocated_end
+            seg.is_free = False
+            seg.process_name = proc.name
+            seg.label = proc.name
+            self.reserved_segments.insert(found_idx + 1, remaining_free)
+
+        self.processes[proc.name] = proc
+        return f"- Alocado de forma contígua na Área Reservada: [{proc.start_kb/1024:.1f} MB até {proc.end_kb/1024:.1f} MB] ({req_kb} KB)"
+
+    def _allocate_virtual_process(self, proc: Process) -> str:
+        size_bytes = proc.size_bytes
+        size_kb = size_bytes / 1024
+        calc_pages = size_bytes / self.page_size
+        num_pages = math.ceil(calc_pages)
+        proc.num_pages = num_pages
+
+        internal_frag = (num_pages * self.page_size) - size_bytes
+        proc.internal_fragmentation = internal_frag
+
+        pages_list_str = ", ".join(f"Páginas {i}" if i == 0 else str(i) for i in range(num_pages - 1))
+        if num_pages > 1:
+            pages_desc = f"{pages_list_str} e {num_pages - 1}"
+        else:
+            pages_desc = "Página 0"
+
+        calc_str = f"{size_kb:.0f} KB / {self.page_size // 1024} KB = {calc_pages:.1f}" if size_kb.is_integer() else f"{size_kb:.1f} KB / {self.page_size // 1024} KB = {calc_pages:.1f}"
+
+        output_lines = [
+            "[CRIAÇÃO DE PROCESSO NÃO CRÍTICO - MEMÓRIA VIRTUAL]",
+            f"Tamanho do Processo : {size_kb:.0f} KB ({size_bytes} Bytes)" if size_kb.is_integer() else f"Tamanho do Processo : {size_kb:.1f} KB ({size_bytes} Bytes)",
+            f"Tamanho da Página   : {self.page_size // 1024} KB ({self.page_size} Bytes)",
+            f"Cálculo de Páginas  : {calc_str} -> Requer {num_pages} Páginas Lógicas ({pages_desc}).",
+            "",
+            "--- ANÁLISE DE FRAGMENTAÇÃO INTERNA ---"
+        ]
+
+        for p in range(num_pages):
+            bytes_in_page = min(self.page_size, size_bytes - (p * self.page_size))
+            pct = int((bytes_in_page / self.page_size) * 100)
+            use_suffix = "% de uso)" if pct < 100 else "%)"
+            output_lines.append(f"Página Lógica {p} : {bytes_in_page} Bytes ocupados ({pct}{use_suffix}")
+            entry = PageTableEntry(p, bytes_in_page)
+            proc.pages[p] = entry
+
+        output_lines.append(f"Fragmentação Interna Total: {internal_frag} Bytes de desperdício na Página Lógica {num_pages - 1}.")
+        output_lines.append("Status: Tabela de Páginas gerada sem alocar molduras na RAM (Alocação por demanda).")
+
+        self.processes[proc.name] = proc
+        return "\n".join(output_lines)
+
+    def terminate_process(self, name: str) -> str:
+        proc = self.processes.get(name)
+        if not proc:
+            raise ValueError(f"Processo '{name}' não encontrado.")
+
+        if proc.process_type == 'critical':
+            for seg in self.reserved_segments:
+                if seg.process_name == name:
+                    seg.is_free = True
+                    seg.process_name = None
+                    seg.label = None
+                    break
+
+            start_mb = proc.start_kb / 1024.0
+            end_mb = proc.end_kb / 1024.0
+            size_kb = proc.end_kb - proc.start_kb
+
+            del self.processes[name]
+
+            return (
+                f"[ENCERRAMENTO DE PROCESSO CRÍTICO] Processo '{name}' finalizado.\n"
+                f"Área de {size_kb} KB no intervalo [{start_mb:.1f} MB a {end_mb:.1f} MB] liberada na Área Reservada da RAM."
+            )
+        else:
+            for p_entry in proc.pages.values():
+                if p_entry.present and p_entry.frame_id is not None:
+                    frame = self.frames[p_entry.frame_id]
+                    frame.is_free = True
+                    frame.owner_pid = None
+                    frame.owner_name = None
+                    frame.logical_page = None
+
+            del self.processes[name]
+            return f"[ENCERRAMENTO DE PROCESSO] Processo virtual '{name}' (PID {proc.pid}) finalizado e suas molduras foram liberadas."
+
+    def get_reserved_memory_map(self) -> str:
+        lines = [f"--- MAPA DA ÁREA CRÍTICA/RESERVADA DA RAM (Total: {self.total_reserved_kb // 1024} MB - Alocação Fixa) ---"]
+        free_segments = []
+        free_counter = 1
+
+        total_free_segs = sum(1 for s in self.reserved_segments if s.is_free)
+
+        for seg in self.reserved_segments:
+            s_mb = seg.start_mb
+            e_mb = seg.end_mb
+            sz = seg.size_kb
+            if seg.process_name == 'kernel_base':
+                lines.append(f"[{s_mb:.1f} MB - {e_mb:.1f} MB] : Núcleo Base do SO    ({sz} KB) [OCUPADO]")
+            elif not seg.is_free:
+                lines.append(f"[{s_mb:.1f} MB - {e_mb:.1f} MB] : {seg.process_name:<20}({sz} KB)  [OCUPADO]")
+            else:
+                free_segments.append(seg)
+                if total_free_segs > 1:
+                    lines.append(f"[{s_mb:.1f} MB - {e_mb:.1f} MB] : FRAGMENTO LIVRE {free_counter:<4}({sz} KB) [LIVRE - LACUNA]")
+                    free_counter += 1
+                else:
+                    lines.append(f"[{s_mb:.1f} MB - {e_mb:.1f} MB] : Bloco Livre Contíguo ({sz} KB) [LIVRE]")
+
+        lines.append("")
+        lines.append("--- DIAGNÓSTICO DE FRAGMENTAÇÃO EXTERNA ---")
+
+        total_free_kb = sum(s.size_kb for s in free_segments)
+        max_contig_kb = max((s.size_kb for s in free_segments), default=0)
+        has_ext_frag = len(free_segments) > 1
+
+        lines.append(f"Total de Memória Livre na Área Reservada : {total_free_kb} KB ({total_free_kb / 1024:.1f} MB)")
+        lines.append(f"Maior Bloco Contíguo Disponível          : {max_contig_kb} KB ({max_contig_kb / 1024:.1f} MB)")
+        lines.append(f"Fragmentação Externa Detectada           : {'SIM (' + str(len(free_segments)) + ' fragmentos não contíguos)' if has_ext_frag else 'NÃO'}")
+
+        if has_ext_frag:
+            target_fail = max_contig_kb + 512
+            lines.append(f"Status: Uma requisição contígua de {target_fail} KB falhará por ausência de bloco único.")
+        else:
+            lines.append("Status: Memória livre contígua consolidada.")
+
+        return "\n".join(lines)
+
+    def compact_reserved(self) -> str:
+        output_lines = [
+            "[EXECUTANDO COMPACTAÇÃO DA ÁREA RESERVADA DA RAM]",
+            "Realocando blocos contíguos para eliminar a fragmentação externa..."
+        ]
+
+        active_segs = [s for s in self.reserved_segments if not s.is_free and s.process_name != 'kernel_base']
+        new_segments = [self.reserved_segments[0]]
+
+        cur_kb = self.base_kernel_kb
+        for seg in active_segs:
+            old_start_mb = seg.start_mb
+            old_end_mb = seg.end_mb
+            sz = seg.size_kb
+
+            new_start_kb = cur_kb
+            new_end_kb = cur_kb + sz
+            new_start_mb = new_start_kb / 1024.0
+            new_end_mb = new_end_kb / 1024.0
+
+            if new_start_kb != seg.start_kb:
+                output_lines.append(
+                    f"- Mapeamento de '{seg.process_name}': [{old_start_mb:.1f} MB a {old_end_mb:.1f} MB] -> Ajustado para: [{new_start_mb:.1f} MB a {new_end_mb:.1f} MB]"
+                )
+
+            seg.start_kb = new_start_kb
+            seg.end_kb = new_end_kb
+            if seg.process_name in self.processes:
+                p = self.processes[seg.process_name]
+                p.start_kb = new_start_kb
+                p.end_kb = new_end_kb
+
+            new_segments.append(seg)
+            cur_kb = new_end_kb
+
+        free_kb = self.total_reserved_kb - cur_kb
+        if free_kb > 0:
+            free_seg = ReservedSegment(cur_kb, self.total_reserved_kb, is_free=True)
+            new_segments.append(free_seg)
+
+        self.reserved_segments = new_segments
+
+        output_lines.append("")
+        output_lines.append("--- MAPA APÓS COMPACTAÇÃO ---")
+
+        for seg in self.reserved_segments:
+            s_mb = seg.start_mb
+            e_mb = seg.end_mb
+            sz = seg.size_kb
+            if seg.process_name == 'kernel_base':
+                output_lines.append(f"[{s_mb:.1f} MB - {e_mb:.1f} MB] : Núcleo Base do SO    ({sz} KB) [OCUPADO]")
+            elif not seg.is_free:
+                output_lines.append(f"[{s_mb:.1f} MB - {e_mb:.1f} MB] : {seg.process_name:<20}({sz} KB)  [OCUPADO]")
+            else:
+                output_lines.append(f"[{s_mb:.1f} MB - {e_mb:.1f} MB] : Bloco Livre Contíguo ({sz} KB) [LIVRE]")
+
+        output_lines.append(f"Resultado: Fragmentação externa eliminada. Maior bloco contíguo: {free_kb} KB.")
+        return "\n".join(output_lines)
+
+    def translate_address(self, process_name: str, logical_page: int) -> str:
+        proc = self.processes.get(process_name)
+        if not proc:
+            raise ValueError(f"Processo '{process_name}' não encontrado.")
+        if proc.process_type != 'normal':
+            raise ValueError(f"Processo '{process_name}' é crítico e usa alocação contígua na Área Reservada (sem paginação).")
+
+        page_entry = proc.pages.get(logical_page)
+        if not page_entry:
+            raise ValueError(f"Página Lógica {logical_page} inválida para '{process_name}' (Páginas válidas: 0 a {proc.num_pages - 1}).")
+
+        if page_entry.present and page_entry.frame_id is not None:
+            self.page_hit_count += 1
+            page_entry.last_accessed_ms = time.time() * 1000
+            page_entry.reference_bit = 1
+            frame = self.frames[page_entry.frame_id]
+            frame.last_accessed_ms = page_entry.last_accessed_ms
+            frame.reference_bit = 1
+            return (
+                f"[TRADUÇÃO DE ENDEREÇO: PÁGINA LÓGICA -> MOLDURA FÍSICA]\n"
+                f"Solicitação: Página Lógica {logical_page} -> Mapeada na Moldura Física {page_entry.frame_id} (RAM Dinâmica) [HIT]"
+            )
+        else:
+            self.page_fault_count += 1
+            return (
+                f"[TRADUÇÃO DE ENDEREÇO: PÁGINA LÓGICA -> MOLDURA FÍSICA]\n"
+                f"Solicitação: Página Lógica {logical_page} -> NÃO ESTÁ NA RAM! [PAGE FAULT]"
+            )
+
+    def execute_step(self, process_name: str, instruction: str) -> str:
+        proc = self.processes.get(process_name)
+        if not proc:
+            raise ValueError(f"Processo '{process_name}' não encontrado.")
+
+        match_page = re.search(r'Página\s+(\d+)', instruction, re.IGNORECASE)
+        if not match_page:
+            match_page = re.search(r'Page\s+(\d+)', instruction, re.IGNORECASE)
+            if not match_page:
+                match_page = re.search(r'(\d+)', instruction)
+
+        if not match_page:
+            raise ValueError(f"Não foi possível extrair a página lógica da instrução '{instruction}'.")
+
+        target_page = int(match_page.group(1))
+        page_entry = proc.pages.get(target_page)
+        if not page_entry:
+            raise ValueError(f"Página Lógica {target_page} não existe no processo '{process_name}'.")
+
+        output_lines = [
+            "[CPU - REFERÊNCIA DE MEMÓRIA EM EXECUÇÃO]",
+            f"{process_name} requisita acesso à Página Lógica {target_page}..."
+        ]
+
+        if page_entry.present and page_entry.frame_id is not None:
+            self.page_hit_count += 1
+            page_entry.last_accessed_ms = time.time() * 1000
+            page_entry.reference_bit = 1
+            frame = self.frames[page_entry.frame_id]
+            frame.last_accessed_ms = page_entry.last_accessed_ms
+            frame.reference_bit = 1
+            output_lines.append(f"- Consulta Tabela de Páginas -> Página Lógica {target_page} presente na Moldura Física {page_entry.frame_id} [HIT]")
+            return "\n".join(output_lines)
+
+        # Page Fault
+        self.page_fault_count += 1
+        output_lines.append(f"- Consulta Tabela de Páginas -> Página Lógica {target_page} NÃO ESTÁ NA RAM!")
+        output_lines.append("")
+        output_lines.append(f"[PAGE FAULT DETECTADO]: Página Lógica {target_page} ausente na RAM!")
+
+        target_frame_id = None
+
+        free_frame = None
+        if self.active_frame_ids:
+            for f_id in self.active_frame_ids:
+                if self.frames[f_id].is_free:
+                    free_frame = self.frames[f_id]
+                    break
+
+        if free_frame:
+            target_frame_id = free_frame.frame_id
+            output_lines.append(f"Moldura livre encontrada: Moldura Física {target_frame_id}.")
+            output_lines.append(f"- Carregando Página Lógica {target_page} do {process_name} na Moldura Física {target_frame_id} (RAM Dinâmica).")
+        else:
+            output_lines.append(f"Memória RAM cheia. Executando Substituição de Página (Algoritmo {self.page_replacement_algo}):")
+            candidate_frame_ids = self.active_frame_ids if self.active_frame_ids else [12, 88]
+            oldest_time = float('inf')
+            victim_frame = None
+
+            for f_id in candidate_frame_ids:
+                f = self.frames[f_id]
+                if not f.is_free:
+                    if f.last_accessed_ms < oldest_time:
+                        oldest_time = f.last_accessed_ms
+                        victim_frame = f
+
+            if not victim_frame:
+                victim_frame = self.frames[88]
+
+            v_pid = victim_frame.owner_pid or 102
+            v_page = victim_frame.logical_page if victim_frame.logical_page is not None else 0
+            v_age = int(round(victim_frame.last_accessed_ms)) if victim_frame.last_accessed_ms > 0 else 45
+
+            output_lines.append(f"- Analisando histórico de acesso: Página Lógica {v_page} do PID {v_pid} não é usada há {v_age}ms (Mais antiga).")
+            output_lines.append(f"- Removendo Página Lógica {v_page} do PID {v_pid} da RAM -> Salvando no Swap (Disco).")
+
+            if victim_frame.owner_name and victim_frame.owner_name in self.processes:
+                v_proc = self.processes[victim_frame.owner_name]
+                if v_page in v_proc.pages:
+                    v_proc.pages[v_page].present = False
+                    v_proc.pages[v_page].frame_id = None
+                    v_proc.pages[v_page].swap_block = 1
+
+            target_frame_id = victim_frame.frame_id
+            output_lines.append(f"- Carregando Página Lógica {target_page} do {process_name} na Moldura Física {target_frame_id} (RAM Dinâmica).")
+
+        page_entry.present = True
+        page_entry.frame_id = target_frame_id
+        page_entry.last_accessed_ms = time.time() * 1000
+        page_entry.reference_bit = 1
+
+        target_frame = self.frames[target_frame_id]
+        target_frame.is_free = False
+        target_frame.owner_pid = proc.pid
+        target_frame.owner_name = proc.name
+        target_frame.logical_page = target_page
+        target_frame.last_accessed_ms = page_entry.last_accessed_ms
+        target_frame.reference_bit = 1
+
+        output_lines.append(f"- Tabela de Páginas atualizada: Página Lógica {target_page} ---> Moldura Física {target_frame_id}.")
+        return "\n".join(output_lines)
+
+    def get_virtual_memory_status(self) -> str:
+        lines = ["--- MAPA DE MEMÓRIA VIRTUAL E TABELAS DE PÁGINAS ---"]
+        lines.append(f"Tamanho da Página / Moldura : {self.page_size // 1024} KB ({self.page_size} Bytes)")
+        lines.append(f"Total de Molduras Físicas   : {self.num_frames} molduras")
+        lines.append(f"Algoritmo de Substituição   : {self.page_replacement_algo}")
+        lines.append(f"Estatísticas de Acesso      : {self.page_hit_count} HITS | {self.page_fault_count} PAGE FAULTS")
+        lines.append("")
+
+        virtual_procs = [p for p in self.processes.values() if p.process_type == 'normal']
+        if not virtual_procs:
+            lines.append("Nenhum processo virtual ativo na memória.")
+        else:
+            for p in virtual_procs:
+                lines.append(f"Processo: '{p.name}' (PID: {p.pid}) - Tamanho: {p.size_bytes // 1024} KB ({p.size_bytes} Bytes)")
+                lines.append(f"  Páginas Lógicas: {p.num_pages} | Fragmentação Interna: {p.internal_fragmentation} Bytes")
+                lines.append("  TABELA DE PÁGINAS:")
+                lines.append(f"  {'Pág. Lógica':<12} | {'Moldura Física':<16} | {'Presente na RAM?':<16} | {'No Swap?':<10} | Bytes Usados")
+                lines.append("  " + "-" * 70)
+                for page_idx, entry in p.pages.items():
+                    frame_str = f"Moldura {entry.frame_id:02d}" if entry.present and entry.frame_id is not None else "---"
+                    present_str = "SIM [RAM]" if entry.present else "NÃO"
+                    swap_str = "SIM [Disco]" if entry.swap_block is not None else "NÃO"
+                    lines.append(f"  Página {page_idx:<5} | {frame_str:<16} | {present_str:<16} | {swap_str:<10} | {entry.bytes_occupied} B")
+                lines.append("")
+        return "\n".join(lines)
+
+    def get_memory_overview(self) -> str:
+        reserved_free = sum(s.size_kb for s in self.reserved_segments if s.is_free)
+        reserved_used = self.total_reserved_kb - reserved_free
+
+        occupied_frames = sum(1 for f in self.frames if not f.is_free)
+        free_frames = self.num_frames - occupied_frames
+
+        lines = [
+            "======================================================================",
+            "  RELATÓRIO GERAL DE OCUPAÇÃO DA MEMÓRIA RAM FÍSICA E VIRTUAL",
+            "======================================================================",
+            f"1. ÁREA RESERVADA / CRÍTICA (Alocação Contígua para Kernel e Drivers):",
+            f"   - Capacidade Total : {self.total_reserved_kb // 1024} MB ({self.total_reserved_kb} KB)",
+            f"   - Ocupação Atual   : {reserved_used} KB ({reserved_used / 1024:.2f} MB)",
+            f"   - Espaço Livre     : {reserved_free} KB ({reserved_free / 1024:.2f} MB)",
+            f"   - Processos Ativos : {sum(1 for s in self.reserved_segments if not s.is_free)} (incluindo Núcleo Base)",
+            "",
+            f"2. ÁREA DINÂMICA / PAGINADA (Memória Virtual para Processos de Usuários):",
+            f"   - Tamanho do Frame : {self.page_size // 1024} KB ({self.page_size} Bytes)",
+            f"   - Total de Molduras: {self.num_frames} molduras ({self.num_frames * self.page_size // 1024} KB)",
+            f"   - Molduras em Uso  : {occupied_frames} molduras",
+            f"   - Molduras Livres  : {free_frames} molduras",
+            f"   - Page Faults      : {self.page_fault_count}",
+            f"   - Page Hits        : {self.page_hit_count}",
+            f"   - Algoritmo Ativo  : {self.page_replacement_algo}",
+            "======================================================================"
+        ]
+        return "\n".join(lines)
+
+    def init_stage4_sample_environment(self):
+        self.processes.clear()
+        self.reserved_segments = [
+            ReservedSegment(0, self.base_kernel_kb, is_free=False, process_name='kernel_base', label='Núcleo Base do SO'),
+            ReservedSegment(self.base_kernel_kb, self.total_reserved_kb, is_free=True)
+        ]
+        self.frames = [RAMFrame(i) for i in range(self.num_frames)]
+        self.active_frame_ids = []
+        self.next_pid = 100
+        self.page_fault_count = 0
+        self.page_hit_count = 0
+
+# ==========================================
+# CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2, 3 E 4)
 # ==========================================
 class FSNode:
     def __init__(self, name: str, is_directory: bool = False, parent=None, owner: str = 'root', group: str = 'admin', permissions: str = None):
@@ -959,6 +1477,9 @@ class FileSystem:
         self.user_manager = UserManager()
         self.current_user = self.user_manager.get_user('root')
         self.security_logs = []
+
+        # Componentes de Gerenciamento de Memória (Etapa 4)
+        self.memory_manager = MemoryManager(fs=self)
 
         # Bloco 00: Inode do diretório Raiz '/'
         self._allocate_root_inode()
@@ -1965,6 +2486,47 @@ class FileSystem:
         finally:
             self.current_user = prev_user
 
+    # ==========================================
+    # MÉTODOS DE GERENCIAMENTO DE MEMÓRIA (ETAPA 4)
+    # ==========================================
+    def create_process(self, name: str, size_bytes: int, ptype: str = 'normal') -> str:
+        if ptype.lower().strip() == 'critical':
+            self.require_kernel_mode('create_process_critical')
+        res = self.memory_manager.create_process(name, size_bytes, ptype)
+        self.log_security_event(f"[PROCESSO] Criado processo '{name}' ({ptype}) de tamanho {size_bytes}B.")
+        return res
+
+    def terminate_process(self, name: str) -> str:
+        proc = self.memory_manager.processes.get(name)
+        if proc and proc.process_type == 'critical':
+            self.require_kernel_mode('terminate_process_critical')
+        res = self.memory_manager.terminate_process(name)
+        self.log_security_event(f"[PROCESSO] Processo '{name}' finalizado.")
+        return res
+
+    def translate_address(self, process_name: str, logical_page: int) -> str:
+        return self.memory_manager.translate_address(process_name, logical_page)
+
+    def execute_step(self, process_name: str, instruction: str) -> str:
+        return self.memory_manager.execute_step(process_name, instruction)
+
+    def memory_status(self, area: str = None) -> str:
+        if area in ('reserved', '--reserved'):
+            return self.memory_manager.get_reserved_memory_map()
+        elif area in ('virtual', '--virtual'):
+            return self.memory_manager.get_virtual_memory_status()
+        else:
+            return self.memory_manager.get_memory_overview()
+
+    def memory_compact(self, area: str = 'reserved') -> str:
+        self.require_kernel_mode('memory_compact')
+        res = self.memory_manager.compact_reserved()
+        self.log_security_event("[MEMÓRIA] Compactação da Área Reservada executada.")
+        return res
+
+    def init_stage4_sample_environment(self):
+        self.memory_manager.init_stage4_sample_environment()
+
 # ==========================================
 # CENÁRIOS DE DEMONSTRAÇÃO (ETAPAS 1 E 2)
 # ==========================================
@@ -2037,9 +2599,78 @@ def run_stage3_demo(fs: FileSystem):
     scan_out = fs.antivirus_scan("/")
     print(scan_out)
 
+def run_stage4_demo(fs: FileSystem):
+    print("\n" + "=" * 70)
+    print(">>> DEMONSTRAÇÃO DE ETAPA 4: GERENCIAMENTO DE MEMÓRIA <<<")
+    print("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva")
+    print("=" * 70 + "\n")
+
+    fs.logout()
+    fs.init_stage4_sample_environment()
+
+    print("[EXEMPLO 4.1 — Área Reservada (Alocação Contígua, Fragmentação Externa e Compactação)]")
+    print('> create_process --name "Kernel_DiskDriver" --size 512KB --type critical')
+    print(fs.create_process("Kernel_DiskDriver", 512 * 1024, "critical"))
+    print()
+
+    print('> create_process --name "Kernel_NetDriver" --size 1024KB --type critical')
+    print(fs.create_process("Kernel_NetDriver", 1024 * 1024, "critical"))
+    print()
+
+    print('> create_process --name "Kernel_CryptoEngine" --size 512KB --type critical')
+    print(fs.create_process("Kernel_CryptoEngine", 512 * 1024, "critical"))
+    print()
+
+    print('> terminate_process --name "Kernel_NetDriver"')
+    print(fs.terminate_process("Kernel_NetDriver"))
+    print()
+
+    print('> memory_status --reserved')
+    print(fs.memory_status("--reserved"))
+    print()
+
+    print('> memory_compact --reserved')
+    print(fs.memory_compact("--reserved"))
+    print()
+
+    print("-" * 70 + "\n")
+
+    print("[EXEMPLO 4.2 — Área de Memória Virtual (Paginada, Fragmentação Interna e LRU)]")
+    # Configura Moldura 88 alocada para PID 102 (45ms atrás)
+    f88 = fs.memory_manager.frames[88]
+    f88.is_free = False
+    f88.owner_pid = 102
+    f88.owner_name = "App_Anterior"
+    f88.logical_page = 0
+    f88.last_accessed_ms = 45
+
+    print('> create_process --name "App_Navegador" --size 10KB --type normal')
+    print(fs.create_process("App_Navegador", 10 * 1024, "normal"))
+    print()
+
+    # Mapeia Página 1 do App_Navegador na Moldura Física 12
+    p_nav = fs.memory_manager.processes["App_Navegador"]
+    p_nav.pages[1].present = True
+    p_nav.pages[1].frame_id = 12
+    f12 = fs.memory_manager.frames[12]
+    f12.is_free = False
+    f12.owner_pid = p_nav.pid
+    f12.owner_name = p_nav.name
+    f12.logical_page = 1
+    f12.last_accessed_ms = 5
+
+    fs.memory_manager.active_frame_ids = [12, 88]
+
+    print('> translate_address --process App_Navegador --page 1')
+    print(fs.translate_address("App_Navegador", 1))
+    print()
+
+    print('> execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"')
+    print(fs.execute_step("App_Navegador", "LOAD_DATA Página 2"))
+
 def run_full_demo(fs: FileSystem):
     print("\n" + "=" * 70)
-    print(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2 E 3 <<<")
+    print(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2, 3 E 4 <<<")
     print("=" * 70 + "\n")
 
     print("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---")
@@ -2060,6 +2691,7 @@ def run_full_demo(fs: FileSystem):
 
     run_stage2_demo(fs)
     run_stage3_demo(fs)
+    run_stage4_demo(fs)
 
 # ==========================================
 # INTERFACE DE LINHA DE COMANDO (CLI / REPL)
@@ -2113,7 +2745,7 @@ def start_cli():
 
     banner = """
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S & SEGURANÇA (ETAPAS 1, 2 E 3)
+  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA & MEMÓRIA (ETAPAS 1 A 4)
   Sistemas Operacionais - Prof. Douglas Veras e Silva
 ======================================================================
 Comandos da ETAPA 1 (Sistema de Arquivos):
@@ -2160,10 +2792,23 @@ Comandos da ETAPA 3 (Segurança, Privilégios, ACL, Criptografia & Anti-Vírus):
   users                                 - Lista usuários e grupos cadastrados
   audit_log                             - Exibe histórico de auditoria de segurança
 
+Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
+  create_process --name <nome> --size <tam> --type <critical|normal>
+                                    - Cria processo crítico (área contígua) ou virtual (paginado)
+  terminate_process --name <nome>   - Encerra processo e libera sua memória
+  translate_address --process <nome> --page <n>
+                                    - Traduz página lógica para moldura física na RAM
+  execute_step --process <nome> --instruction <instrucao>
+                                    - Simula instrução, detecção de HIT ou Page Fault e LRU
+  memory_status [--reserved|--virtual]
+                                    - Exibe mapa da área reservada ou tabelas de páginas
+  memory_compact [--reserved]       - Compacta blocos contíguos da área reservada
+
 Demonstrações Automatizadas:
-  demo                              - Executa demonstração completa (Etapas 1, 2 e 3)
+  demo                              - Executa demonstração completa (Etapas 1, 2, 3 e 4)
   demo2                             - Executa demonstração focada na Etapa 2
   demo3                             - Executa demonstração focada na Etapa 3
+  demo4                             - Executa demonstração focada na Etapa 4
   help                              - Exibe esta ajuda
   exit                              - Encerra o simulador
 ======================================================================
@@ -2382,6 +3027,149 @@ Demonstrações Automatizadas:
 
             elif cmd == 'demo3':
                 run_stage3_demo(fs)
+
+            # --- COMANDOS ETAPA 4 (Gerenciamento de Memória Real e Virtual) ---
+            elif cmd in ('create_process', 'create_proc'):
+                name = None
+                size = 0
+                ptype = 'normal'
+                i = 0
+                while i < len(args):
+                    if args[i] == '--name' and i + 1 < len(args):
+                        name = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--name='):
+                        name = args[i].split('=', 1)[1]
+                    elif args[i] == '--size' and i + 1 < len(args):
+                        size = parse_size(args[i + 1])
+                        i += 1
+                    elif args[i].startswith('--size='):
+                        size = parse_size(args[i].split('=', 1)[1])
+                    elif args[i] == '--type' and i + 1 < len(args):
+                        ptype = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--type='):
+                        ptype = args[i].split('=', 1)[1]
+                    elif not args[i].startswith('-'):
+                        if not name:
+                            name = args[i]
+                        elif size == 0:
+                            size = parse_size(args[i])
+                        else:
+                            ptype = args[i]
+                    i += 1
+                if not name or size <= 0:
+                    print("Uso: create_process --name <nome> --size <tam> [--type <critical|normal>]")
+                    continue
+                try:
+                    print(fs.create_process(name, size, ptype))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd in ('terminate_process', 'kill_process', 'kill_proc'):
+                name = None
+                i = 0
+                while i < len(args):
+                    if args[i] == '--name' and i + 1 < len(args):
+                        name = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--name='):
+                        name = args[i].split('=', 1)[1]
+                    elif not args[i].startswith('-'):
+                        name = args[i]
+                    i += 1
+                if not name:
+                    print("Uso: terminate_process --name <nome>")
+                    continue
+                try:
+                    print(fs.terminate_process(name))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd in ('translate_address', 'translate'):
+                proc = None
+                page = None
+                i = 0
+                while i < len(args):
+                    if args[i] == '--process' and i + 1 < len(args):
+                        proc = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--process='):
+                        proc = args[i].split('=', 1)[1]
+                    elif args[i] == '--page' and i + 1 < len(args):
+                        page = int(args[i + 1])
+                        i += 1
+                    elif args[i].startswith('--page='):
+                        page = int(args[i].split('=', 1)[1])
+                    elif not args[i].startswith('-'):
+                        if not proc:
+                            proc = args[i]
+                        elif page is None and args[i].isdigit():
+                            page = int(args[i])
+                    i += 1
+                if not proc or page is None:
+                    print("Uso: translate_address --process <nome> --page <n>")
+                    continue
+                try:
+                    print(fs.translate_address(proc, page))
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd in ('execute_step', 'step'):
+                proc = None
+                instr = "LOAD_DATA"
+                i = 0
+                while i < len(args):
+                    if args[i] == '--process' and i + 1 < len(args):
+                        proc = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--process='):
+                        proc = args[i].split('=', 1)[1]
+                    elif args[i] == '--instruction' and i + 1 < len(args):
+                        instr = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--instruction='):
+                        instr = args[i].split('=', 1)[1]
+                    elif not args[i].startswith('-'):
+                        if not proc:
+                            proc = args[i]
+                        else:
+                            instr = args[i]
+                    i += 1
+                if not proc:
+                    print("Uso: execute_step --process <nome> --instruction <instrucao>")
+                    continue
+                try:
+                    print(fs.execute_step(proc, instr))
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd in ('memory_status', 'mem_status', 'mem'):
+                area = None
+                if args:
+                    area = args[0]
+                try:
+                    print(fs.memory_status(area))
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd in ('memory_compact', 'mem_compact'):
+                area = 'reserved'
+                if args:
+                    area = args[0]
+                try:
+                    print(fs.memory_compact(area))
+                except PermissionError as pe:
+                    print(pe)
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'demo4':
+                run_stage4_demo(fs)
 
             # --- COMANDOS ETAPA 2 (E/S, Escalonamento & RAID) ---
             elif cmd == 'write_file':
@@ -2627,5 +3415,8 @@ if __name__ == '__main__':
     elif len(sys.argv) > 1 and sys.argv[1] in ('demo3', '--demo3'):
         fs = FileSystem()
         run_stage3_demo(fs)
+    elif len(sys.argv) > 1 and sys.argv[1] in ('demo4', '--demo4'):
+        fs = FileSystem()
+        run_stage4_demo(fs)
     else:
         start_cli()

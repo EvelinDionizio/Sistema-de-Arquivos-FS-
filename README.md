@@ -1,16 +1,16 @@
-# Simulador de Sistema de Arquivos, Entrada/Saída & Segurança (SO) - Etapas 1, 2 e 3
+# Simulador de Sistema de Arquivos, Entrada/Saída, Segurança & Gerenciamento de Memória (SO) - Etapas 1, 2, 3 e 4
 
 > **Disciplina**: Sistemas Operacionais  
 > **Professor**: Douglas Veras e Silva  
-> **Tema**: Gerenciamento de Arquivos, Hierarquia em Árvore, Alocação de Blocos, Subsistema de E/S, Escalonamento de Braço (HDD), Wear Leveling (SSD), Redundância via RAID, Privilégios e Modos de Execução, Autenticação com Hashing/Salt, Controle de Acesso (ACL), Criptografia em Repouso e Integridade/Antivírus Simulado.
+> **Tema**: Gerenciamento de Arquivos, Hierarquia em Árvore, Alocação de Blocos, Subsistema de E/S, Escalonamento de Braço (HDD), Wear Leveling (SSD), Redundância via RAID, Privilégios e Modos de Execução, Autenticação com Hashing/Salt, Controle de Acesso (ACL), Criptografia em Repouso, Integridade/Antivírus Simulado, Modelo de Alocação Híbrida de Memória (Área Reservada Contígua vs Memória Virtual Paginada), Tradução de Endereços, Page Faults, Swapping, Algoritmo LRU, Fragmentação Interna/Externa e Compactação de RAM.
 
 ---
 
 ## 📌 Visão Geral do Projeto
 
-Este projeto implementa um **Simulador Integrado de Sistema de Arquivos, Subsistema de Entrada/Saída (E/S) e Segurança/Proteção**, projetado para demonstrar na prática os conceitos fundamentais de sistemas operacionais modernos.
+Este projeto implementa um **Simulador Integrado de Sistema de Arquivos, Subsistema de Entrada/Saída (E/S), Segurança/Proteção e Gerenciamento de Memória Real/Virtual**, projetado para demonstrar na prática os conceitos fundamentais de sistemas operacionais modernos.
 
-O simulador integra três grandes etapas:
+O simulador integra quatro grandes etapas:
 
 ### 🗂️ ETAPA 1 — Sistema de Arquivos (File System)
 1. **Hierarquia em Árvore**: Diretórios e arquivos navegáveis com suporte a caminhos absolutos (ex: `/sistema/logs/app.log`) e relativos (ex: `logs/app.log`, `../arquivo.txt`).
@@ -71,6 +71,24 @@ O simulador integra três grandes etapas:
 6. **Auditoria e Logs de Segurança**:
    - Registro cronológico detalhado de todos os eventos de autenticação, acessos negados, modificações de permissão, criptografia e alertas de integridade (`audit_log`).
 
+### 🧠 ETAPA 4 — Gerenciamento de Memória (Memória Real e Virtual)
+1. **Modelo de Alocação Híbrida**:
+   - **Região Estática/Fixa (Reservada)**: Espaço exclusivo de 4 MB na RAM física para o Kernel e processos críticos com alocação contígua e sem paginação. O Núcleo Base do SO ocupa previamente o intervalo `[0.0 MB - 1.0 MB]` (1024 KB).
+   - **Região Dinâmica (Memória Virtual)**: Gerenciada por Paginação com molduras/páginas de 4 KB para processos comuns de usuários, implementando alocação sob demanda (*demand paging*).
+2. **Tradução de Endereços**:
+   - Conversão em tempo real da Página Lógica requisitada pelo processo na Moldura Física correspondente na RAM física (`translate_address --process <nome> --page <n>`).
+   - Identificação imediata de **[HIT]** quando a página reside na RAM ou de **[PAGE FAULT]** quando ausente.
+3. **Gerenciamento de Page Faults e Substituição de Páginas**:
+   - Identificação de falha de página quando a moldura não está presente na RAM.
+   - Algoritmo explícito de substituição de página **LRU** (*Least Recently Used*), rastreando com precisão o tempo de inatividade das páginas ativas para selecionar a moldura da página menos recentemente utilizada como vítima.
+   - Transferência e salvamento da página vítima para a memória secundária (**Swap / Disco**), carregando a nova página lógica requisitada na moldura física liberada (*Conforme Exemplo 4.2*).
+4. **Identificação de Fragmentação e Compactação**:
+   - **Fragmentação Interna**: Relatório periódico e detalhado da taxa de subutilização em Bytes e porcentagem da última página lógica de cada processo em memória virtual.
+   - **Fragmentação Externa**: Diagnóstico de lacunas livres e dispersas na Área Reservada contígua, alertando quando uma requisição contígua falhará por falta de bloco contíguo único, mesmo havendo memória livre total suficiente.
+   - **Mecanismo de Compactação Contígua**: Rotina de desfragmentação da memória reservada (`memory_compact --reserved`), realocando blocos contíguos para consolidar todo o espaço livre no final da região (*Conforme Exemplo 4.1*).
+5. **Análise de Ocupação da RAM Crítica e Memória Virtual**:
+   - Comandos de inspeção `memory_status` (geral), `memory_status --reserved` (mapa e lacunas da área contígua) e `memory_status --virtual` (tabelas de páginas e molduras).
+
 ---
 
 ## 🚀 Como Executar
@@ -82,16 +100,19 @@ O projeto foi implementado tanto em **Python 3** (`simulator.py`) quanto em **No
 # Modo interativo (Terminal do simulador)
 python simulator.py
 
+# Demonstração rápida da ETAPA 4 (Exemplos 4.1 e 4.2)
+python simulator.py demo4
+
 # Demonstração rápida da ETAPA 3 (Exemplos 3.1 e 3.2)
 python simulator.py demo3
 
 # Demonstração rápida da ETAPA 2 (Exemplos 2.1 e 2.2)
 python simulator.py demo2
 
-# Demonstração completa (Etapas 1, 2 e 3)
+# Demonstração completa (Etapas 1, 2, 3 e 4)
 python simulator.py demo
 
-# Executar bateria de 13 testes automatizados (100% asserts)
+# Executar bateria de 18 testes automatizados (100% asserts)
 python test_all.py
 ```
 
@@ -100,16 +121,19 @@ python test_all.py
 # Modo interativo (Terminal do simulador)
 node simulator.js
 
+# Demonstração rápida da ETAPA 4 (Exemplos 4.1 e 4.2)
+node simulator.js demo4
+
 # Demonstração rápida da ETAPA 3 (Exemplos 3.1 e 3.2)
 node simulator.js demo3
 
 # Demonstração rápida da ETAPA 2 (Exemplos 2.1 e 2.2)
 node simulator.js demo2
 
-# Demonstração completa (Etapas 1, 2 e 3)
+# Demonstração completa (Etapas 1, 2, 3 e 4)
 node simulator.js demo
 
-# Executar bateria de 13 testes automatizados (100% asserts)
+# Executar bateria de 18 testes automatizados (100% asserts)
 node test_all.js
 ```
 
@@ -121,6 +145,17 @@ testar.bat
 ---
 
 ## 💻 Guia de Comandos do Simulador
+
+### 🧠 Comandos de Gerenciamento de Memória (Etapa 4)
+| Comando | Descrição | Exemplo |
+|---|---|---|
+| `create_process --name <nome> --size <tam> --type <critical\|normal>` | Cria processo crítico (área contígua) ou comum (memória virtual paginada) | `create_process --name "Kernel_DiskDriver" --size 512KB --type critical` |
+| `terminate_process --name <nome>` | Encerra processo e libera suas páginas/molduras ou área contígua | `terminate_process --name "Kernel_NetDriver"` |
+| `translate_address --process <nome> --page <n>` | Traduz página lógica para moldura física na RAM com detecção de HIT/PAGE FAULT | `translate_address --process App_Navegador --page 1` |
+| `execute_step --process <nome> --instruction <instrucao>` | Simula execução de CPU, detecção de falta de página e substituição LRU | `execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"` |
+| `memory_status [--reserved\|--virtual]` | Exibe o mapa contíguo da área reservada, diagnóstico de fragmentação externa ou tabelas de páginas | `memory_status --reserved` |
+| `memory_compact [--reserved]` | Compacta os blocos da área reservada eliminando a fragmentação externa (requer Modo Kernel) | `memory_compact --reserved` |
+| `demo4` | Executa a demonstração focada na Etapa 4 | `demo4` |
 
 ### 🛡️ Comandos de Segurança e Proteção (Etapa 3)
 | Comando | Descrição | Exemplo |
@@ -167,10 +202,89 @@ testar.bat
 | `fs_status [--details]` | Exibe o mapa físico do disco e fragmentação | `fs_status --details` |
 | `strategy <tipo>` | Alterna a alocação física (`INDEXED`, `CONTIGUOUS`, `LINKED`) | `strategy contiguous` |
 | `compact` | Desfragmenta o disco (requer Modo Kernel) | `compact` |
-| `demo` | Executa a demonstração completa (Etapas 1, 2 e 3) | `demo` |
+| `demo` | Executa a demonstração completa (Etapas 1, 2, 3 e 4) | `demo` |
 | `demo2` | Executa a demonstração focada na Etapa 2 | `demo2` |
 | `demo3` | Executa a demonstração focada na Etapa 3 | `demo3` |
+| `demo4` | Executa a demonstração focada na Etapa 4 | `demo4` |
 | `exit` | Encerra o simulador | `exit` |
+
+---
+
+## 📊 Exemplos de Execução (Conforme Enunciado)
+
+### Exemplo 4.1 — Área Reservada (Alocação Contígua, Fragmentação Externa e Compactação)
+```text
+> create_process --name "Kernel_DiskDriver" --size 512KB --type critical
+- Alocado de forma contígua na Área Reservada: [1.0 MB até 1.5 MB] (512 KB)
+
+> create_process --name "Kernel_NetDriver" --size 1024KB --type critical
+- Alocado de forma contígua na Área Reservada: [1.5 MB até 2.5 MB] (1024 KB)
+
+> create_process --name "Kernel_CryptoEngine" --size 512KB --type critical
+- Alocado de forma contígua na Área Reservada: [2.5 MB até 3.0 MB] (512 KB)
+
+> terminate_process --name "Kernel_NetDriver"
+[ENCERRAMENTO DE PROCESSO CRÍTICO] Processo 'Kernel_NetDriver' finalizado.
+Área de 1024 KB no intervalo [1.5 MB a 2.5 MB] liberada na Área Reservada da RAM.
+
+> memory_status --reserved
+--- MAPA DA ÁREA CRÍTICA/RESERVADA DA RAM (Total: 4 MB - Alocação Fixa) ---
+[0.0 MB - 1.0 MB] : Núcleo Base do SO    (1024 KB) [OCUPADO]
+[1.0 MB - 1.5 MB] : Kernel_DiskDriver   (512 KB)  [OCUPADO]
+[1.5 MB - 2.5 MB] : FRAGMENTO LIVRE 1   (1024 KB) [LIVRE - LACUNA]
+[2.5 MB - 3.0 MB] : Kernel_CryptoEngine (512 KB)  [OCUPADO]
+[3.0 MB - 4.0 MB] : FRAGMENTO LIVRE 2   (1024 KB) [LIVRE - LACUNA]
+
+--- DIAGNÓSTICO DE FRAGMENTAÇÃO EXTERNA ---
+Total de Memória Livre na Área Reservada : 2048 KB (2.0 MB)
+Maior Bloco Contíguo Disponível          : 1024 KB (1.0 MB)
+Fragmentação Externa Detectada           : SIM (2 fragmentos não contíguos)
+Status: Uma requisição contígua de 1536 KB falhará por ausência de bloco único.
+
+> memory_compact --reserved
+[EXECUTANDO COMPACTAÇÃO DA ÁREA RESERVADA DA RAM]
+Realocando blocos contíguos para eliminar a fragmentação externa...
+- Mapeamento de 'Kernel_CryptoEngine': [2.5 MB a 3.0 MB] -> Ajustado para: [1.5 MB a 2.0 MB]
+
+--- MAPA APÓS COMPACTAÇÃO ---
+[0.0 MB - 1.0 MB] : Núcleo Base do SO    (1024 KB) [OCUPADO]
+[1.0 MB - 1.5 MB] : Kernel_DiskDriver   (512 KB)  [OCUPADO]
+[1.5 MB - 2.0 MB] : Kernel_CryptoEngine (512 KB)  [OCUPADO]
+[2.0 MB - 4.0 MB] : Bloco Livre Contíguo (2048 KB) [LIVRE]
+Resultado: Fragmentação externa eliminada. Maior bloco contíguo: 2048 KB.
+```
+
+### Exemplo 4.2 — Área de Memória Virtual (Paginada, Fragmentação Interna e LRU)
+```text
+> create_process --name "App_Navegador" --size 10KB --type normal
+[CRIAÇÃO DE PROCESSO NÃO CRÍTICO - MEMÓRIA VIRTUAL]
+Tamanho do Processo : 10 KB (10240 Bytes)
+Tamanho da Página   : 4 KB (4096 Bytes)
+Cálculo de Páginas  : 10 KB / 4 KB = 2.5 -> Requer 3 Páginas Lógicas (Páginas 0, 1 e 2).
+
+--- ANÁLISE DE FRAGMENTAÇÃO INTERNA ---
+Página Lógica 0 : 4096 Bytes ocupados (100%)
+Página Lógica 1 : 4096 Bytes ocupados (100%)
+Página Lógica 2 : 2048 Bytes ocupados (50% de uso)
+Fragmentação Interna Total: 2048 Bytes de desperdício na Página Lógica 2.
+Status: Tabela de Páginas gerada sem alocar molduras na RAM (Alocação por demanda).
+
+> translate_address --process App_Navegador --page 1
+[TRADUÇÃO DE ENDEREÇO: PÁGINA LÓGICA -> MOLDURA FÍSICA]
+Solicitação: Página Lógica 1 -> Mapeada na Moldura Física 12 (RAM Dinâmica) [HIT]
+
+> execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"
+[CPU - REFERÊNCIA DE MEMÓRIA EM EXECUÇÃO]
+App_Navegador requisita acesso à Página Lógica 2...
+- Consulta Tabela de Páginas -> Página Lógica 2 NÃO ESTÁ NA RAM!
+
+[PAGE FAULT DETECTADO]: Página Lógica 2 ausente na RAM!
+Memória RAM cheia. Executando Substituição de Página (Algoritmo LRU):
+- Analisando histórico de acesso: Página Lógica 0 do PID 102 não é usada há 45ms (Mais antiga).
+- Removendo Página Lógica 0 do PID 102 da RAM -> Salvando no Swap (Disco).
+- Carregando Página Lógica 2 do App_Navegador na Moldura Física 88 (RAM Dinâmica).
+- Tabela de Páginas atualizada: Página Lógica 2 ---> Moldura Física 88.
+```
 
 ---
 

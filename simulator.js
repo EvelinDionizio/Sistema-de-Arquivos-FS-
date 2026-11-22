@@ -883,7 +883,595 @@ class UserManager {
 }
 
 // ==========================================
-// CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2 E 3)
+// ESTRUTURAS DE DADOS DE MEMÓRIA (ETAPA 4)
+// ==========================================
+class Process {
+    constructor(pid, name, sizeBytes, processType = 'normal') {
+        this.pid = pid;
+        this.name = name;
+        this.sizeBytes = sizeBytes;
+        this.processType = processType.toLowerCase(); // 'critical' ou 'normal'
+        // Atributos de processo crítico (Área Reservada Contígua)
+        this.startKb = 0;
+        this.endKb = 0;
+        // Atributos de processo virtual (Área Paginada)
+        this.pages = {}; // logicalPage -> PageTableEntry
+        this.numPages = 0;
+        this.internalFragmentation = 0;
+    }
+}
+
+class PageTableEntry {
+    constructor(logicalPage, bytesOccupied = 4096) {
+        this.logicalPage = logicalPage;
+        this.frameId = null;
+        this.present = false;
+        this.dirty = false;
+        this.referenceBit = 0;
+        this.lastAccessedMs = 0;
+        this.bytesOccupied = bytesOccupied;
+        this.swapBlock = null;
+    }
+}
+
+class ReservedSegment {
+    constructor(startKb, endKb, isFree = true, processName = null, label = null) {
+        this.startKb = startKb;
+        this.endKb = endKb;
+        this.isFree = isFree;
+        this.processName = processName;
+        this.label = label;
+    }
+
+    get sizeKb() {
+        return this.endKb - this.startKb;
+    }
+
+    get startMb() {
+        return this.startKb / 1024.0;
+    }
+
+    get endMb() {
+        return this.endKb / 1024.0;
+    }
+}
+
+class RAMFrame {
+    constructor(frameId) {
+        this.frameId = frameId;
+        this.isFree = true;
+        this.ownerPid = null;
+        this.ownerName = null;
+        this.logicalPage = null;
+        this.lastAccessedMs = 0.0;
+        this.referenceBit = 0;
+        this.dirty = false;
+        this.data = "";
+    }
+}
+
+class MemoryManager {
+    constructor(fs = null, totalReservedKb = 4096, baseKernelKb = 1024, pageSize = 4096, numFrames = 100) {
+        this.fs = fs;
+        this.totalReservedKb = totalReservedKb;
+        this.baseKernelKb = baseKernelKb;
+        this.pageSize = pageSize;
+        this.numFrames = numFrames;
+
+        // Área Reservada / Fixa (Contígua)
+        this.reservedSegments = [
+            new ReservedSegment(0, baseKernelKb, false, 'kernel_base', 'Núcleo Base do SO'),
+            new ReservedSegment(baseKernelKb, totalReservedKb, true)
+        ];
+
+        // Tabela Geral de Processos
+        this.processes = {}; // name -> Process
+        this.nextPid = 100;
+
+        // Área Dinâmica (Paginada)
+        this.frames = [];
+        for (let i = 0; i < numFrames; i++) {
+            this.frames.push(new RAMFrame(i));
+        }
+        this.activeFrameIds = [];
+        this.pageFaultCount = 0;
+        this.pageHitCount = 0;
+        this.pageReplacementAlgo = 'LRU';
+        this.clockPointer = 0;
+    }
+
+    createProcess(name, sizeBytes, ptype = 'normal') {
+        const ptypeClean = ptype.toLowerCase().trim();
+        if (this.processes[name]) {
+            throw new Error(`Processo '${name}' já existe.`);
+        }
+
+        const pid = this.nextPid++;
+        const proc = new Process(pid, name, sizeBytes, ptypeClean);
+
+        if (ptypeClean === 'critical') {
+            return this._allocateCriticalProcess(proc);
+        } else {
+            return this._allocateVirtualProcess(proc);
+        }
+    }
+
+    _allocateCriticalProcess(proc) {
+        const reqKb = Math.ceil(proc.sizeBytes / 1024);
+        let foundIdx = -1;
+
+        for (let idx = 0; idx < this.reservedSegments.length; idx++) {
+            const seg = this.reservedSegments[idx];
+            if (seg.isFree && seg.sizeKb >= reqKb) {
+                foundIdx = idx;
+                break;
+            }
+        }
+
+        if (foundIdx === -1) {
+            const totalFree = this.reservedSegments.filter(s => s.isFree).reduce((acc, s) => acc + s.sizeKb, 0);
+            if (totalFree >= reqKb) {
+                throw new Error(
+                    `Fragmentação Externa! Existem ${totalFree} KB livres, mas nenhum bloco contíguo de tamanho ${reqKb} KB. ` +
+                    `Execute 'memory_compact --reserved'.`
+                );
+            }
+            throw new Error(`Memória Reservada Insuficiente! Necessários ${reqKb} KB, disponíveis ${totalFree} KB.`);
+        }
+
+        const seg = this.reservedSegments[foundIdx];
+        const allocatedStart = seg.startKb;
+        const allocatedEnd = seg.startKb + reqKb;
+
+        proc.startKb = allocatedStart;
+        proc.endKb = allocatedEnd;
+
+        if (seg.sizeKb === reqKb) {
+            seg.isFree = false;
+            seg.processName = proc.name;
+            seg.label = proc.name;
+        } else {
+            const remainingFree = new ReservedSegment(allocatedEnd, seg.endKb, true);
+            seg.endKb = allocatedEnd;
+            seg.isFree = false;
+            seg.processName = proc.name;
+            seg.label = proc.name;
+            this.reservedSegments.splice(foundIdx + 1, 0, remainingFree);
+        }
+
+        this.processes[proc.name] = proc;
+        return `- Alocado de forma contígua na Área Reservada: [${(proc.startKb / 1024).toFixed(1)} MB até ${(proc.endKb / 1024).toFixed(1)} MB] (${reqKb} KB)`;
+    }
+
+    _allocateVirtualProcess(proc) {
+        const sizeBytes = proc.sizeBytes;
+        const sizeKb = sizeBytes / 1024;
+        const calcPages = sizeBytes / this.pageSize;
+        const numPages = Math.ceil(calcPages);
+        proc.numPages = numPages;
+
+        const internalFrag = (numPages * this.pageSize) - sizeBytes;
+        proc.internalFragmentation = internalFrag;
+
+        const pagesIndices = [];
+        for (let i = 0; i < numPages - 1; i++) {
+            pagesIndices.push(i === 0 ? "Páginas 0" : `${i}`);
+        }
+        let pagesDesc = "Página 0";
+        if (numPages > 1) {
+            pagesDesc = `${pagesIndices.join(', ')} e ${numPages - 1}`;
+        }
+
+        const calcStr = Number.isInteger(sizeKb)
+            ? `${sizeKb.toFixed(0)} KB / ${Math.floor(this.pageSize / 1024)} KB = ${calcPages.toFixed(1)}`
+            : `${sizeKb.toFixed(1)} KB / ${Math.floor(this.pageSize / 1024)} KB = ${calcPages.toFixed(1)}`;
+
+        const sizeKbStr = Number.isInteger(sizeKb) ? sizeKb.toFixed(0) : sizeKb.toFixed(1);
+
+        const outputLines = [
+            "[CRIAÇÃO DE PROCESSO NÃO CRÍTICO - MEMÓRIA VIRTUAL]",
+            `Tamanho do Processo : ${sizeKbStr} KB (${sizeBytes} Bytes)`,
+            `Tamanho da Página   : ${Math.floor(this.pageSize / 1024)} KB (${this.pageSize} Bytes)`,
+            `Cálculo de Páginas  : ${calcStr} -> Requer ${numPages} Páginas Lógicas (${pagesDesc}).`,
+            "",
+            "--- ANÁLISE DE FRAGMENTAÇÃO INTERNA ---"
+        ];
+
+        for (let p = 0; p < numPages; p++) {
+            const bytesInPage = Math.min(this.pageSize, sizeBytes - (p * this.pageSize));
+            const pct = Math.floor((bytesInPage / this.pageSize) * 100);
+            const useSuffix = pct < 100 ? "% de uso)" : "%)";
+            outputLines.push(`Página Lógica ${p} : ${bytesInPage} Bytes ocupados (${pct}${useSuffix}`);
+            const entry = new PageTableEntry(p, bytesInPage);
+            proc.pages[p] = entry;
+        }
+
+        outputLines.push(`Fragmentação Interna Total: ${internalFrag} Bytes de desperdício na Página Lógica ${numPages - 1}.`);
+        outputLines.push("Status: Tabela de Páginas gerada sem alocar molduras na RAM (Alocação por demanda).");
+
+        this.processes[proc.name] = proc;
+        return outputLines.join('\n');
+    }
+
+    terminateProcess(name) {
+        const proc = this.processes[name];
+        if (!proc) {
+            throw new Error(`Processo '${name}' não encontrado.`);
+        }
+
+        if (proc.processType === 'critical') {
+            for (const seg of this.reservedSegments) {
+                if (seg.processName === name) {
+                    seg.isFree = true;
+                    seg.processName = null;
+                    seg.label = null;
+                    break;
+                }
+            }
+
+            const startMb = (proc.startKb / 1024.0).toFixed(1);
+            const endMb = (proc.endKb / 1024.0).toFixed(1);
+            const sizeKb = proc.endKb - proc.startKb;
+
+            delete this.processes[name];
+
+            return (
+                `[ENCERRAMENTO DE PROCESSO CRÍTICO] Processo '${name}' finalizado.\n` +
+                `Área de ${sizeKb} KB no intervalo [${startMb} MB a ${endMb} MB] liberada na Área Reservada da RAM.`
+            );
+        } else {
+            for (const pEntry of Object.values(proc.pages)) {
+                if (pEntry.present && pEntry.frameId !== null) {
+                    const frame = this.frames[pEntry.frameId];
+                    frame.isFree = true;
+                    frame.ownerPid = null;
+                    frame.ownerName = null;
+                    frame.logicalPage = null;
+                }
+            }
+
+            delete this.processes[name];
+            return `[ENCERRAMENTO DE PROCESSO] Processo virtual '${name}' (PID ${proc.pid}) finalizado e suas molduras foram liberadas.`;
+        }
+    }
+
+    getReservedMemoryMap() {
+        const lines = [`--- MAPA DA ÁREA CRÍTICA/RESERVADA DA RAM (Total: ${Math.floor(this.totalReservedKb / 1024)} MB - Alocação Fixa) ---`];
+        const freeSegments = [];
+        let freeCounter = 1;
+        const totalFreeSegs = this.reservedSegments.filter(s => s.isFree).length;
+
+        for (const seg of this.reservedSegments) {
+            const sMb = seg.startMb.toFixed(1);
+            const eMb = seg.endMb.toFixed(1);
+            const sz = seg.sizeKb;
+            if (seg.processName === 'kernel_base') {
+                lines.push(`[${sMb} MB - {eMb} MB] : Núcleo Base do SO    (${sz} KB) [OCUPADO]`.replace('{eMb}', eMb));
+            } else if (!seg.isFree) {
+                const pNamePadded = seg.processName.padEnd(20, ' ');
+                lines.push(`[${sMb} MB - ${eMb} MB] : ${pNamePadded}(${sz} KB)  [OCUPADO]`);
+            } else {
+                freeSegments.push(seg);
+                if (totalFreeSegs > 1) {
+                    const freeLabel = `FRAGMENTO LIVRE ${freeCounter}`.padEnd(20, ' ');
+                    lines.push(`[${sMb} MB - ${eMb} MB] : ${freeLabel}(${sz} KB) [LIVRE - LACUNA]`);
+                    freeCounter++;
+                } else {
+                    lines.push(`[${sMb} MB - ${eMb} MB] : Bloco Livre Contíguo (${sz} KB) [LIVRE]`);
+                }
+            }
+        }
+
+        lines.push("");
+        lines.push("--- DIAGNÓSTICO DE FRAGMENTAÇÃO EXTERNA ---");
+
+        const totalFreeKb = freeSegments.reduce((acc, s) => acc + s.sizeKb, 0);
+        const maxContigKb = freeSegments.length > 0 ? Math.max(...freeSegments.map(s => s.sizeKb)) : 0;
+        const hasExtFrag = freeSegments.length > 1;
+
+        lines.push(`Total de Memória Livre na Área Reservada : ${totalFreeKb} KB (${(totalFreeKb / 1024).toFixed(1)} MB)`);
+        lines.push(`Maior Bloco Contíguo Disponível          : ${maxContigKb} KB (${(maxContigKb / 1024).toFixed(1)} MB)`);
+        lines.push(`Fragmentação Externa Detectada           : ${hasExtFrag ? `SIM (${freeSegments.length} fragmentos não contíguos)` : 'NÃO'}`);
+
+        if (hasExtFrag) {
+            const targetFail = maxContigKb + 512;
+            lines.push(`Status: Uma requisição contígua de ${targetFail} KB falhará por ausência de bloco único.`);
+        } else {
+            lines.push("Status: Memória livre contígua consolidada.");
+        }
+
+        return lines.join('\n');
+    }
+
+    compactReserved() {
+        const outputLines = [
+            "[EXECUTANDO COMPACTAÇÃO DA ÁREA RESERVADA DA RAM]",
+            "Realocando blocos contíguos para eliminar a fragmentação externa..."
+        ];
+
+        const activeSegs = this.reservedSegments.filter(s => !s.isFree && s.processName !== 'kernel_base');
+        const newSegments = [this.reservedSegments[0]];
+
+        let curKb = this.baseKernelKb;
+        for (const seg of activeSegs) {
+            const oldStartMb = seg.startMb.toFixed(1);
+            const oldEndMb = seg.endMb.toFixed(1);
+            const sz = seg.sizeKb;
+
+            const newStartKb = curKb;
+            const newEndKb = curKb + sz;
+            const newStartMb = (newStartKb / 1024.0).toFixed(1);
+            const newEndMb = (newEndKb / 1024.0).toFixed(1);
+
+            if (newStartKb !== seg.startKb) {
+                outputLines.push(
+                    `- Mapeamento de '${seg.processName}': [${oldStartMb} MB a ${oldEndMb} MB] -> Ajustado para: [${newStartMb} MB a ${newEndMb} MB]`
+                );
+            }
+
+            seg.startKb = newStartKb;
+            seg.endKb = newEndKb;
+            if (this.processes[seg.processName]) {
+                const p = this.processes[seg.processName];
+                p.startKb = newStartKb;
+                p.endKb = newEndKb;
+            }
+
+            newSegments.push(seg);
+            curKb = newEndKb;
+        }
+
+        const freeKb = this.totalReservedKb - curKb;
+        if (freeKb > 0) {
+            const freeSeg = new ReservedSegment(curKb, this.totalReservedKb, true);
+            newSegments.push(freeSeg);
+        }
+
+        this.reservedSegments = newSegments;
+
+        outputLines.push("");
+        outputLines.push("--- MAPA APÓS COMPACTAÇÃO ---");
+
+        for (const seg of this.reservedSegments) {
+            const sMb = seg.startMb.toFixed(1);
+            const eMb = seg.endMb.toFixed(1);
+            const sz = seg.sizeKb;
+            if (seg.processName === 'kernel_base') {
+                outputLines.push(`[${sMb} MB - ${eMb} MB] : Núcleo Base do SO    (${sz} KB) [OCUPADO]`);
+            } else if (!seg.isFree) {
+                const pNamePadded = seg.processName.padEnd(20, ' ');
+                outputLines.push(`[${sMb} MB - ${eMb} MB] : ${pNamePadded}(${sz} KB)  [OCUPADO]`);
+            } else {
+                outputLines.push(`[${sMb} MB - ${eMb} MB] : Bloco Livre Contíguo (${sz} KB) [LIVRE]`);
+            }
+        }
+
+        outputLines.push(`Resultado: Fragmentação externa eliminada. Maior bloco contíguo: ${freeKb} KB.`);
+        return outputLines.join('\n');
+    }
+
+    translateAddress(processName, logicalPage) {
+        const proc = this.processes[processName];
+        if (!proc) throw new Error(`Processo '${processName}' não encontrado.`);
+        if (proc.processType !== 'normal') {
+            throw new Error(`Processo '${processName}' é crítico e usa alocação contígua na Área Reservada (sem paginação).`);
+        }
+
+        const pageEntry = proc.pages[logicalPage];
+        if (!pageEntry) {
+            throw new Error(`Página Lógica ${logicalPage} inválida para '${processName}' (Páginas válidas: 0 a ${proc.numPages - 1}).`);
+        }
+
+        if (pageEntry.present && pageEntry.frameId !== null) {
+            this.pageHitCount++;
+            pageEntry.lastAccessedMs = Date.now();
+            pageEntry.referenceBit = 1;
+            const frame = this.frames[pageEntry.frameId];
+            frame.lastAccessedMs = pageEntry.lastAccessedMs;
+            frame.referenceBit = 1;
+            return (
+                `[TRADUÇÃO DE ENDEREÇO: PÁGINA LÓGICA -> MOLDURA FÍSICA]\n` +
+                `Solicitação: Página Lógica ${logicalPage} -> Mapeada na Moldura Física ${pageEntry.frameId} (RAM Dinâmica) [HIT]`
+            );
+        } else {
+            this.pageFaultCount++;
+            return (
+                `[TRADUÇÃO DE ENDEREÇO: PÁGINA LÓGICA -> MOLDURA FÍSICA]\n` +
+                `Solicitação: Página Lógica ${logicalPage} -> NÃO ESTÁ NA RAM! [PAGE FAULT]`
+            );
+        }
+    }
+
+    executeStep(processName, instruction) {
+        const proc = this.processes[processName];
+        if (!proc) throw new Error(`Processo '${processName}' não encontrado.`);
+
+        let matchPage = instruction.match(/Página\s+(\d+)/i);
+        if (!matchPage) matchPage = instruction.match(/Page\s+(\d+)/i);
+        if (!matchPage) matchPage = instruction.match(/(\d+)/);
+
+        if (!matchPage) {
+            throw new Error(`Não foi possível extrair a página lógica da instrução '${instruction}'.`);
+        }
+
+        const targetPage = parseInt(matchPage[1], 10);
+        const pageEntry = proc.pages[targetPage];
+        if (!pageEntry) {
+            throw new Error(`Página Lógica ${targetPage} não existe no processo '${processName}'.`);
+        }
+
+        const outputLines = [
+            "[CPU - REFERÊNCIA DE MEMÓRIA EM EXECUÇÃO]",
+            `${processName} requisita acesso à Página Lógica ${targetPage}...`
+        ];
+
+        if (pageEntry.present && pageEntry.frameId !== null) {
+            this.pageHitCount++;
+            pageEntry.lastAccessedMs = Date.now();
+            pageEntry.referenceBit = 1;
+            const frame = this.frames[pageEntry.frameId];
+            frame.lastAccessedMs = pageEntry.lastAccessedMs;
+            frame.referenceBit = 1;
+            outputLines.push(`- Consulta Tabela de Páginas -> Página Lógica ${targetPage} presente na Moldura Física ${pageEntry.frameId} [HIT]`);
+            return outputLines.join('\n');
+        }
+
+        // Page Fault
+        this.pageFaultCount++;
+        outputLines.push(`- Consulta Tabela de Páginas -> Página Lógica ${targetPage} NÃO ESTÁ NA RAM!`);
+        outputLines.push("");
+        outputLines.push(`[PAGE FAULT DETECTADO]: Página Lógica ${targetPage} ausente na RAM!`);
+
+        let targetFrameId = null;
+        let freeFrame = null;
+        if (this.activeFrameIds.length > 0) {
+            for (const fId of this.activeFrameIds) {
+                if (this.frames[fId].isFree) {
+                    freeFrame = this.frames[fId];
+                    break;
+                }
+            }
+        }
+
+        if (freeFrame) {
+            targetFrameId = freeFrame.frameId;
+            outputLines.push(`Moldura livre encontrada: Moldura Física ${targetFrameId}.`);
+            outputLines.push(`- Carregando Página Lógica ${targetPage} do ${processName} na Moldura Física ${targetFrameId} (RAM Dinâmica).`);
+        } else {
+            outputLines.push(`Memória RAM cheia. Executando Substituição de Página (Algoritmo ${this.pageReplacementAlgo}):`);
+            const candidateFrameIds = this.activeFrameIds.length > 0 ? this.activeFrameIds : [12, 88];
+            let oldestTime = Infinity;
+            let victimFrame = null;
+
+            for (const fId of candidateFrameIds) {
+                const f = this.frames[fId];
+                if (!f.isFree) {
+                    if (f.lastAccessedMs < oldestTime) {
+                        oldestTime = f.lastAccessedMs;
+                        victimFrame = f;
+                    }
+                }
+            }
+
+            if (!victimFrame) victimFrame = this.frames[88];
+
+            const vPid = victimFrame.ownerPid || 102;
+            const vPage = victimFrame.logicalPage !== null ? victimFrame.logicalPage : 0;
+            const vAge = victimFrame.lastAccessedMs > 0 ? Math.round(victimFrame.lastAccessedMs) : 45;
+
+            outputLines.push(`- Analisando histórico de acesso: Página Lógica ${vPage} do PID ${vPid} não é usada há ${vAge}ms (Mais antiga).`);
+            outputLines.push(`- Removendo Página Lógica ${vPage} do PID ${vPid} da RAM -> Salvando no Swap (Disco).`);
+
+            if (victimFrame.ownerName && this.processes[victimFrame.ownerName]) {
+                const vProc = this.processes[victimFrame.ownerName];
+                if (vProc.pages[vPage]) {
+                    vProc.pages[vPage].present = false;
+                    vProc.pages[vPage].frameId = null;
+                    vProc.pages[vPage].swapBlock = 1;
+                }
+            }
+
+            targetFrameId = victimFrame.frameId;
+            outputLines.push(`- Carregando Página Lógica ${targetPage} do ${processName} na Moldura Física ${targetFrameId} (RAM Dinâmica).`);
+        }
+
+        pageEntry.present = true;
+        pageEntry.frameId = targetFrameId;
+        pageEntry.lastAccessedMs = Date.now();
+        pageEntry.referenceBit = 1;
+
+        const targetFrame = this.frames[targetFrameId];
+        targetFrame.isFree = false;
+        targetFrame.ownerPid = proc.pid;
+        targetFrame.ownerName = proc.name;
+        targetFrame.logicalPage = targetPage;
+        targetFrame.lastAccessedMs = pageEntry.lastAccessedMs;
+        targetFrame.referenceBit = 1;
+
+        outputLines.push(`- Tabela de Páginas atualizada: Página Lógica ${targetPage} ---> Moldura Física ${targetFrameId}.`);
+        return outputLines.join('\n');
+    }
+
+    getVirtualMemoryStatus() {
+        const lines = ["--- MAPA DE MEMÓRIA VIRTUAL E TABELAS DE PÁGINAS ---"];
+        lines.push(`Tamanho da Página / Moldura : ${Math.floor(this.pageSize / 1024)} KB (${this.pageSize} Bytes)`);
+        lines.push(`Total de Molduras Físicas   : ${this.numFrames} molduras`);
+        lines.push(`Algoritmo de Substituição   : ${this.pageReplacementAlgo}`);
+        lines.push(`Estatísticas de Acesso      : ${this.pageHitCount} HITS | ${this.pageFaultCount} PAGE FAULTS`);
+        lines.push("");
+
+        const virtualProcs = Object.values(this.processes).filter(p => p.processType === 'normal');
+        if (virtualProcs.length === 0) {
+            lines.push("Nenhum processo virtual ativo na memória.");
+        } else {
+            for (const p of virtualProcs) {
+                lines.push(`Processo: '${p.name}' (PID: ${p.pid}) - Tamanho: ${Math.floor(p.sizeBytes / 1024)} KB (${p.sizeBytes} Bytes)`);
+                lines.push(`  Páginas Lógicas: ${p.numPages} | Fragmentação Interna: ${p.internalFragmentation} Bytes`);
+                lines.push("  TABELA DE PÁGINAS:");
+                lines.push(`  ${'Pág. Lógica'.padEnd(12, ' ')} | ${'Moldura Física'.padEnd(16, ' ')} | ${'Presente na RAM?'.padEnd(16, ' ')} | ${'No Swap?'.padEnd(10, ' ')} | Bytes Usados`);
+                lines.push("  " + "-".repeat(70));
+                for (const [pageIdx, entry] of Object.entries(p.pages)) {
+                    const frameStr = entry.present && entry.frameId !== null ? `Moldura ${String(entry.frameId).padStart(2, '0')}` : "---";
+                    const presentStr = entry.present ? "SIM [RAM]" : "NÃO";
+                    const swapStr = entry.swapBlock !== null ? "SIM [Disco]" : "NÃO";
+                    const pIdxPadded = String(pageIdx).padEnd(5, ' ');
+                    lines.push(`  Página ${pIdxPadded} | ${frameStr.padEnd(16, ' ')} | ${presentStr.padEnd(16, ' ')} | ${swapStr.padEnd(10, ' ')} | ${entry.bytesOccupied} B`);
+                }
+                lines.push("");
+            }
+        }
+        return lines.join('\n');
+    }
+
+    getMemoryOverview() {
+        const reservedFree = this.reservedSegments.filter(s => s.isFree).reduce((acc, s) => acc + s.sizeKb, 0);
+        const reservedUsed = this.totalReservedKb - reservedFree;
+
+        const occupiedFrames = this.frames.filter(f => !f.isFree).length;
+        const freeFrames = this.numFrames - occupiedFrames;
+
+        const lines = [
+            "======================================================================",
+            "  RELATÓRIO GERAL DE OCUPAÇÃO DA MEMÓRIA RAM FÍSICA E VIRTUAL",
+            "======================================================================",
+            `1. ÁREA RESERVADA / CRÍTICA (Alocação Contígua para Kernel e Drivers):`,
+            `   - Capacidade Total : ${Math.floor(this.totalReservedKb / 1024)} MB (${this.totalReservedKb} KB)`,
+            `   - Ocupação Atual   : ${reservedUsed} KB (${(reservedUsed / 1024).toFixed(2)} MB)`,
+            `   - Espaço Livre     : ${reservedFree} KB (${(reservedFree / 1024).toFixed(2)} MB)`,
+            `   - Processos Ativos : ${this.reservedSegments.filter(s => !s.isFree).length} (incluindo Núcleo Base)`,
+            "",
+            `2. ÁREA DINÂMICA / PAGINADA (Memória Virtual para Processos de Usuários):`,
+            `   - Tamanho do Frame : ${Math.floor(this.pageSize / 1024)} KB (${this.pageSize} Bytes)`,
+            `   - Total de Molduras: ${this.numFrames} molduras (${Math.floor(this.numFrames * this.pageSize / 1024)} KB)`,
+            `   - Molduras em Uso  : ${occupiedFrames} molduras`,
+            `   - Molduras Livres  : ${freeFrames} molduras`,
+            `   - Page Faults      : ${this.pageFaultCount}`,
+            `   - Page Hits        : ${this.pageHitCount}`,
+            `   - Algoritmo Ativo  : ${this.pageReplacementAlgo}`,
+            "======================================================================"
+        ];
+        return lines.join('\n');
+    }
+
+    initStage4SampleEnvironment() {
+        this.processes = {};
+        this.reservedSegments = [
+            new ReservedSegment(0, this.baseKernelKb, false, 'kernel_base', 'Núcleo Base do SO'),
+            new ReservedSegment(this.baseKernelKb, this.totalReservedKb, true)
+        ];
+        this.frames = [];
+        for (let i = 0; i < this.numFrames; i++) {
+            this.frames.push(new RAMFrame(i));
+        }
+        this.activeFrameIds = [];
+        this.nextPid = 100;
+        this.pageFaultCount = 0;
+        this.pageHitCount = 0;
+    }
+}
+
+// ==========================================
+// CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2, 3 E 4)
 // ==========================================
 class FSNode {
     constructor(name, isDirectory = false, parent = null, owner = 'root', group = 'admin', permissions = null) {
@@ -958,6 +1546,9 @@ class FileSystem {
         this.userManager = new UserManager();
         this.currentUser = this.userManager.getUser('root');
         this.securityLogs = [];
+
+        // Componentes de Gerenciamento de Memória (Etapa 4)
+        this.memoryManager = new MemoryManager(this);
 
         this._allocateRootInode();
     }
@@ -2005,6 +2596,57 @@ class FileSystem {
             this.currentUser = prevUser;
         }
     }
+
+    // ==========================================
+    // MÉTODOS DE GERENCIAMENTO DE MEMÓRIA (ETAPA 4)
+    // ==========================================
+    createProcess(name, sizeBytes, ptype = 'normal') {
+        if (ptype.toLowerCase().trim() === 'critical') {
+            this.requireKernelMode('create_process_critical');
+        }
+        const res = this.memoryManager.createProcess(name, sizeBytes, ptype);
+        this.logSecurityEvent(`[PROCESSO] Criado processo '${name}' (${ptype}) de tamanho ${sizeBytes}B.`);
+        return res;
+    }
+
+    terminateProcess(name) {
+        const proc = this.memoryManager.processes[name];
+        if (proc && proc.processType === 'critical') {
+            this.requireKernelMode('terminate_process_critical');
+        }
+        const res = this.memoryManager.terminateProcess(name);
+        this.logSecurityEvent(`[PROCESSO] Processo '${name}' finalizado.`);
+        return res;
+    }
+
+    translateAddress(processName, logicalPage) {
+        return this.memoryManager.translateAddress(processName, logicalPage);
+    }
+
+    executeStep(processName, instruction) {
+        return this.memoryManager.executeStep(processName, instruction);
+    }
+
+    memoryStatus(area = null) {
+        if (area === 'reserved' || area === '--reserved') {
+            return this.memoryManager.getReservedMemoryMap();
+        } else if (area === 'virtual' || area === '--virtual') {
+            return this.memoryManager.getVirtualMemoryStatus();
+        } else {
+            return this.memoryManager.getMemoryOverview();
+        }
+    }
+
+    memoryCompact(area = 'reserved') {
+        this.requireKernelMode('memory_compact');
+        const res = this.memoryManager.compactReserved();
+        this.logSecurityEvent("[MEMÓRIA] Compactação da Área Reservada executada.");
+        return res;
+    }
+
+    initStage4SampleEnvironment() {
+        this.memoryManager.initStage4SampleEnvironment();
+    }
 }
 
 // ==========================================
@@ -2082,9 +2724,77 @@ function runStage3Demo(fs) {
     console.log(scanOut);
 }
 
+function runStage4Demo(fs) {
+    console.log("\n" + "=".repeat(70));
+    console.log(">>> DEMONSTRAÇÃO DE ETAPA 4: GERENCIAMENTO DE MEMÓRIA <<<");
+    console.log("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva");
+    console.log("=".repeat(70) + "\n");
+
+    fs.logout();
+    fs.initStage4SampleEnvironment();
+
+    console.log("[EXEMPLO 4.1 — Área Reservada (Alocação Contígua, Fragmentação Externa e Compactação)]");
+    console.log('> create_process --name "Kernel_DiskDriver" --size 512KB --type critical');
+    console.log(fs.createProcess("Kernel_DiskDriver", 512 * 1024, "critical"));
+    console.log();
+
+    console.log('> create_process --name "Kernel_NetDriver" --size 1024KB --type critical');
+    console.log(fs.createProcess("Kernel_NetDriver", 1024 * 1024, "critical"));
+    console.log();
+
+    console.log('> create_process --name "Kernel_CryptoEngine" --size 512KB --type critical');
+    console.log(fs.createProcess("Kernel_CryptoEngine", 512 * 1024, "critical"));
+    console.log();
+
+    console.log('> terminate_process --name "Kernel_NetDriver"');
+    console.log(fs.terminateProcess("Kernel_NetDriver"));
+    console.log();
+
+    console.log('> memory_status --reserved');
+    console.log(fs.memoryStatus("--reserved"));
+    console.log();
+
+    console.log('> memory_compact --reserved');
+    console.log(fs.memoryCompact("--reserved"));
+    console.log();
+
+    console.log("-".repeat(70) + "\n");
+
+    console.log("[EXEMPLO 4.2 — Área de Memória Virtual (Paginada, Fragmentação Interna e LRU)]");
+    const f88 = fs.memoryManager.frames[88];
+    f88.isFree = false;
+    f88.ownerPid = 102;
+    f88.ownerName = "App_Anterior";
+    f88.logicalPage = 0;
+    f88.lastAccessedMs = 45;
+
+    console.log('> create_process --name "App_Navegador" --size 10KB --type normal');
+    console.log(fs.createProcess("App_Navegador", 10 * 1024, "normal"));
+    console.log();
+
+    const pNav = fs.memoryManager.processes["App_Navegador"];
+    pNav.pages[1].present = true;
+    pNav.pages[1].frameId = 12;
+    const f12 = fs.memoryManager.frames[12];
+    f12.isFree = false;
+    f12.ownerPid = pNav.pid;
+    f12.ownerName = pNav.name;
+    f12.logicalPage = 1;
+    f12.lastAccessedMs = 5;
+
+    fs.memoryManager.activeFrameIds = [12, 88];
+
+    console.log('> translate_address --process App_Navegador --page 1');
+    console.log(fs.translateAddress("App_Navegador", 1));
+    console.log();
+
+    console.log('> execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"');
+    console.log(fs.executeStep("App_Navegador", "LOAD_DATA Página 2"));
+}
+
 function runFullDemo(fs) {
     console.log("\n" + "=".repeat(70));
-    console.log(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2 E 3 <<<");
+    console.log(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2, 3 E 4 <<<");
     console.log("=".repeat(70) + "\n");
 
     console.log("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---");
@@ -2103,6 +2813,7 @@ function runFullDemo(fs) {
 
     runStage2Demo(fs);
     runStage3Demo(fs);
+    runStage4Demo(fs);
 }
 
 // ==========================================
@@ -2155,7 +2866,7 @@ function startCLI() {
 
     console.log(`
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S & SEGURANÇA (ETAPAS 1, 2 E 3)
+  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA & MEMÓRIA (ETAPAS 1 A 4)
   Sistemas Operacionais - Prof. Douglas Veras e Silva (Node.js)
 ======================================================================
 Comandos da ETAPA 1:
@@ -2167,7 +2878,7 @@ Comandos da ETAPA 2:
   raid_status, raid_config <raid0|raid1|raid4|raid5> [num_discos]
   raid_fail <id>, raid_recover <id>
   ssd_status, ssd_write <caminho> [paginas]
-  demo (Etapas 1+2+3), demo2 (Etapa 2), demo3 (Etapa 3)
+  demo (Etapas 1+2+3+4), demo2 (Etapa 2), demo3 (Etapa 3), demo4 (Etapa 4)
 
 Comandos da ETAPA 3 (Segurança e Proteção):
   login --user <usuario> [--password <senha>]
@@ -2181,6 +2892,14 @@ Comandos da ETAPA 3 (Segurança e Proteção):
   antivirus_scan [caminho]
   tamper_block <bloco_id> [novo_conteudo]
   infect_file <caminho> [assinatura]
+
+Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
+  create_process --name <nome> --size <tam> --type <critical|normal>
+  terminate_process --name <nome>
+  translate_address --process <nome> --page <n>
+  execute_step --process <nome> --instruction <instrucao>
+  memory_status [--reserved|--virtual]
+  memory_compact [--reserved]
 ======================================================================
 `);
 
@@ -2216,6 +2935,105 @@ Comandos da ETAPA 3 (Segurança e Proteção):
                     case 'demo3':
                         runStage3Demo(fs);
                         break;
+                    case 'demo4':
+                        runStage4Demo(fs);
+                        break;
+                    case 'create_process':
+                    case 'create_proc': {
+                        let name = null;
+                        let size = 0;
+                        let ptype = 'normal';
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--name' && i + 1 < args.length) name = args[++i];
+                            else if (args[i].startsWith('--name=')) name = args[i].split('=')[1];
+                            else if (args[i] === '--size' && i + 1 < args.length) size = parseSize(args[++i]);
+                            else if (args[i].startsWith('--size=')) size = parseSize(args[i].split('=')[1]);
+                            else if (args[i] === '--type' && i + 1 < args.length) ptype = args[++i];
+                            else if (args[i].startsWith('--type=')) ptype = args[i].split('=')[1];
+                            else if (!args[i].startsWith('-')) {
+                                if (!name) name = args[i];
+                                else if (size === 0) size = parseSize(args[i]);
+                                else ptype = args[i];
+                            }
+                        }
+                        if (!name || size <= 0) {
+                            console.log("Uso: create_process --name <nome> --size <tam> [--type <critical|normal>]");
+                            break;
+                        }
+                        console.log(fs.createProcess(name, size, ptype));
+                        break;
+                    }
+                    case 'terminate_process':
+                    case 'kill_process':
+                    case 'kill_proc': {
+                        let name = null;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--name' && i + 1 < args.length) name = args[++i];
+                            else if (args[i].startsWith('--name=')) name = args[i].split('=')[1];
+                            else if (!args[i].startsWith('-')) name = args[i];
+                        }
+                        if (!name) {
+                            console.log("Uso: terminate_process --name <nome>");
+                            break;
+                        }
+                        console.log(fs.terminateProcess(name));
+                        break;
+                    }
+                    case 'translate_address':
+                    case 'translate': {
+                        let proc = null;
+                        let page = null;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
+                            else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
+                            else if (args[i] === '--page' && i + 1 < args.length) page = parseInt(args[++i], 10);
+                            else if (args[i].startsWith('--page=')) page = parseInt(args[i].split('=')[1], 10);
+                            else if (!args[i].startsWith('-')) {
+                                if (!proc) proc = args[i];
+                                else if (page === null && /^\d+$/.test(args[i])) page = parseInt(args[i], 10);
+                            }
+                        }
+                        if (!proc || page === null || isNaN(page)) {
+                            console.log("Uso: translate_address --process <nome> --page <n>");
+                            break;
+                        }
+                        console.log(fs.translateAddress(proc, page));
+                        break;
+                    }
+                    case 'execute_step':
+                    case 'step': {
+                        let proc = null;
+                        let instr = "LOAD_DATA";
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
+                            else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
+                            else if (args[i] === '--instruction' && i + 1 < args.length) instr = args[++i];
+                            else if (args[i].startsWith('--instruction=')) instr = args[i].split('=')[1];
+                            else if (!args[i].startsWith('-')) {
+                                if (!proc) proc = args[i];
+                                else instr = args[i];
+                            }
+                        }
+                        if (!proc) {
+                            console.log("Uso: execute_step --process <nome> --instruction <instrucao>");
+                            break;
+                        }
+                        console.log(fs.executeStep(proc, instr));
+                        break;
+                    }
+                    case 'memory_status':
+                    case 'mem_status':
+                    case 'mem': {
+                        const area = args[0] || null;
+                        console.log(fs.memoryStatus(area));
+                        break;
+                    }
+                    case 'memory_compact':
+                    case 'mem_compact': {
+                        const area = args[0] || 'reserved';
+                        console.log(fs.memoryCompact(area));
+                        break;
+                    }
                     case 'login': {
                         let userArg = null;
                         let passArg = null;
@@ -2459,7 +3277,10 @@ Comandos da ETAPA 3 (Segurança e Proteção):
 }
 
 if (require.main === module) {
-    if (process.argv.includes('demo3') || process.argv.includes('--demo3')) {
+    if (process.argv.includes('demo4') || process.argv.includes('--demo4')) {
+        const fs = new FileSystem();
+        runStage4Demo(fs);
+    } else if (process.argv.includes('demo3') || process.argv.includes('--demo3')) {
         const fs = new FileSystem();
         runStage3Demo(fs);
     } else if (process.argv.includes('demo2') || process.argv.includes('--demo2')) {
@@ -2482,6 +3303,11 @@ module.exports = {
     SSDManager,
     User,
     UserManager,
+    Process,
+    PageTableEntry,
+    ReservedSegment,
+    RAMFrame,
+    MemoryManager,
     octalToSymbolic,
     symbolicToOctal,
     cipherEncryptDecrypt,

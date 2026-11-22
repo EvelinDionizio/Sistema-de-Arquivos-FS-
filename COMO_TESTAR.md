@@ -1,10 +1,19 @@
-# 📋 Guia de Testes do Simulador (Etapas 1, 2 e 3)
+# 📋 Guia de Testes do Simulador (Etapas 1, 2, 3 e 4)
 
-Este guia orienta a validação de todos os requisitos exigidos pelo Prof. Douglas Veras e Silva para as **Etapas 1, 2 e 3** da disciplina de Sistemas Operacionais.
+Este guia orienta a validação de todos os requisitos exigidos pelo Prof. Douglas Veras e Silva para as **Etapas 1, 2, 3 e 4** da disciplina de Sistemas Operacionais.
 
 ---
 
 ## ⚡ 1. Teste Rápido (Demonstração Automática)
+
+### Demonstração dos Requisitos da ETAPA 4 (Gerenciamento de Memória, LRU e Compactação):
+```bash
+# Com Python 3:
+python simulator.py demo4
+
+# Ou com Node.js:
+node simulator.js demo4
+```
 
 ### Demonstração dos Requisitos da ETAPA 3 (Segurança, ACL, Criptografia e Antivírus):
 ```bash
@@ -24,7 +33,7 @@ python simulator.py demo2
 node simulator.js demo2
 ```
 
-### Demonstração Completa (Etapas 1, 2 e 3):
+### Demonstração Completa (Etapas 1, 2, 3 e 4):
 ```bash
 # Com Python 3:
 python simulator.py demo
@@ -37,7 +46,7 @@ node simulator.js demo
 
 ## 🧪 2. Bateria de Testes Automatizados (Asserts de 100%)
 
-Executa a validação de 13 suítes completas de testes unitários e de integração (Etapas 1, 2 e 3):
+Executa a validação de 18 suítes completas de testes unitários e de integração (Etapas 1, 2, 3 e 4):
 ```bash
 # Com Python 3:
 python test_all.py
@@ -148,4 +157,27 @@ write_file /dados/planilha.csv --size 8KB
 ssd_status
 ssd_write /dados/planilha.csv 4
 ssd_status
+```
+
+---
+
+### Teste dos Requisitos da Etapa 4: Gerenciamento de Memória Real e Virtual
+
+#### 1. Alocação Contígua na Área Reservada, Fragmentação Externa e Compactação (Exemplo 4.1):
+```text
+create_process --name "Kernel_DiskDriver" --size 512KB --type critical
+create_process --name "Kernel_NetDriver" --size 1024KB --type critical
+create_process --name "Kernel_CryptoEngine" --size 512KB --type critical
+
+terminate_process --name "Kernel_NetDriver"
+
+memory_status --reserved
+memory_compact --reserved
+```
+
+#### 2. Memória Virtual Paginada, Fragmentação Interna, Tradução e LRU (Exemplo 4.2):
+```text
+create_process --name "App_Navegador" --size 10KB --type normal
+translate_address --process App_Navegador --page 1
+execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"
 ```

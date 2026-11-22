@@ -15,7 +15,7 @@ if sys.platform == 'win32':
 
 from simulator import FileSystem, DiskScheduler, RAIDArray, SSDManager
 
-print("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (ETAPAS 1, 2 E 3) ===")
+print("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (ETAPAS 1, 2, 3 E 4) ===")
 
 fs = FileSystem()
 
@@ -326,4 +326,122 @@ assert "[CRIPTOGRAFIA]" in audit_report
 assert "[ANTIVIRUS]" in audit_report or "[INTEGRIDADE]" in audit_report
 print("  -> Trilha de Auditoria e Logs de Segurança: OK!")
 
-print("\n=== TODOS OS 13 TESTES PASSARAM COM 100% DE SUCESSO! ===")
+# ---------------------------------------------------------
+# TESTE 14: Modelo de Alocação Híbrida - Área Reservada Contígua (Exemplo 4.1)
+# ---------------------------------------------------------
+print("\n[TESTE 14] Modelo de Alocação Híbrida - Área Reservada Contígua:")
+fs4 = FileSystem()
+fs4.init_stage4_sample_environment()
+
+out_kd = fs4.create_process("Kernel_DiskDriver", 512 * 1024, "critical")
+assert "[1.0 MB até 1.5 MB] (512 KB)" in out_kd
+
+out_net = fs4.create_process("Kernel_NetDriver", 1024 * 1024, "critical")
+assert "[1.5 MB até 2.5 MB] (1024 KB)" in out_net
+
+out_crypto = fs4.create_process("Kernel_CryptoEngine", 512 * 1024, "critical")
+assert "[2.5 MB até 3.0 MB] (512 KB)" in out_crypto
+
+out_term = fs4.terminate_process("Kernel_NetDriver")
+assert "Processo 'Kernel_NetDriver' finalizado" in out_term
+assert "Área de 1024 KB no intervalo [1.5 MB a 2.5 MB] liberada" in out_term
+print("  -> Alocação e liberação contígua na Área Reservada: OK!")
+
+# ---------------------------------------------------------
+# TESTE 15: Diagnóstico de Fragmentação Externa e Compactação (Exemplo 4.1)
+# ---------------------------------------------------------
+print("\n[TESTE 15] Diagnóstico de Fragmentação Externa e Compactação:")
+status_res = fs4.memory_status("--reserved")
+assert "FRAGMENTO LIVRE 1" in status_res
+assert "FRAGMENTO LIVRE 2" in status_res
+assert "Total de Memória Livre na Área Reservada : 2048 KB (2.0 MB)" in status_res
+assert "Maior Bloco Contíguo Disponível          : 1024 KB (1.0 MB)" in status_res
+assert "Fragmentação Externa Detectada           : SIM (2 fragmentos não contíguos)" in status_res
+assert "Status: Uma requisição contígua de 1536 KB falhará por ausência de bloco único." in status_res
+
+# Verifica que alocação de 1536 KB contígua falha devido a fragmentação externa
+failed_ext = False
+try:
+    fs4.create_process("Kernel_BigDriver", 1536 * 1024, "critical")
+except MemoryError as me:
+    failed_ext = True
+    assert "Fragmentação Externa" in str(me)
+assert failed_ext, "Deveria falhar por fragmentação externa"
+
+# Executa compactação
+compact_res = fs4.memory_compact("--reserved")
+assert "[EXECUTANDO COMPACTAÇÃO DA ÁREA RESERVADA DA RAM]" in compact_res
+assert "Mapeamento de 'Kernel_CryptoEngine': [2.5 MB a 3.0 MB] -> Ajustado para: [1.5 MB a 2.0 MB]" in compact_res
+assert "[2.0 MB - 4.0 MB] : Bloco Livre Contíguo (2048 KB) [LIVRE]" in compact_res
+assert "Resultado: Fragmentação externa eliminada. Maior bloco contíguo: 2048 KB." in compact_res
+print("  -> Diagnóstico de Fragmentação Externa e Compactação: OK!")
+
+# ---------------------------------------------------------
+# TESTE 16: Memória Virtual Paginada e Fragmentação Interna (Exemplo 4.2)
+# ---------------------------------------------------------
+print("\n[TESTE 16] Memória Virtual Paginada e Fragmentação Interna:")
+out_nav = fs4.create_process("App_Navegador", 10 * 1024, "normal")
+assert "Tamanho do Processo : 10 KB (10240 Bytes)" in out_nav
+assert "Tamanho da Página   : 4 KB (4096 Bytes)" in out_nav
+assert "Cálculo de Páginas  : 10 KB / 4 KB = 2.5 -> Requer 3 Páginas Lógicas (Páginas 0, 1 e 2)." in out_nav
+assert "Página Lógica 0 : 4096 Bytes ocupados (100%)" in out_nav
+assert "Página Lógica 1 : 4096 Bytes ocupados (100%)" in out_nav
+assert "Página Lógica 2 : 2048 Bytes ocupados (50% de uso)" in out_nav
+assert "Fragmentação Interna Total: 2048 Bytes de desperdício na Página Lógica 2." in out_nav
+assert "Status: Tabela de Páginas gerada sem alocar molduras na RAM (Alocação por demanda)." in out_nav
+print("  -> Cálculo de páginas e fragmentação interna: OK!")
+
+# ---------------------------------------------------------
+# TESTE 17: Tradução de Endereços Lógicos -> Físicos (Exemplo 4.2)
+# ---------------------------------------------------------
+print("\n[TESTE 17] Tradução de Endereços Lógicos -> Físicos:")
+# Mapeia Moldura 12 para Página 1
+p_nav = fs4.memory_manager.processes["App_Navegador"]
+p_nav.pages[1].present = True
+p_nav.pages[1].frame_id = 12
+f12 = fs4.memory_manager.frames[12]
+f12.is_free = False
+f12.owner_pid = p_nav.pid
+f12.owner_name = p_nav.name
+f12.logical_page = 1
+f12.last_accessed_ms = 5
+
+trans_hit = fs4.translate_address("App_Navegador", 1)
+assert "Solicitação: Página Lógica 1 -> Mapeada na Moldura Física 12 (RAM Dinâmica) [HIT]" in trans_hit
+
+trans_fault = fs4.translate_address("App_Navegador", 2)
+assert "Solicitação: Página Lógica 2 -> NÃO ESTÁ NA RAM! [PAGE FAULT]" in trans_fault
+print("  -> Tradução de endereço com detecção de HIT e PAGE FAULT: OK!")
+
+# ---------------------------------------------------------
+# TESTE 18: Execução de Instrução, Page Fault, Swap e Substituição LRU (Exemplo 4.2)
+# ---------------------------------------------------------
+print("\n[TESTE 18] Execução de Instrução, Page Fault e Substituição LRU:")
+# Configura Moldura 88 com PID 102 Página 0 (45ms de idade - LRU)
+f88 = fs4.memory_manager.frames[88]
+f88.is_free = False
+f88.owner_pid = 102
+f88.owner_name = "App_Anterior"
+f88.logical_page = 0
+f88.last_accessed_ms = 45
+
+fs4.memory_manager.active_frame_ids = [12, 88]
+
+exec_res = fs4.execute_step("App_Navegador", "LOAD_DATA Página 2")
+assert "App_Navegador requisita acesso à Página Lógica 2..." in exec_res
+assert "Consulta Tabela de Páginas -> Página Lógica 2 NÃO ESTÁ NA RAM!" in exec_res
+assert "[PAGE FAULT DETECTADO]: Página Lógica 2 ausente na RAM!" in exec_res
+assert "Memória RAM cheia. Executando Substituição de Página (Algoritmo LRU):" in exec_res
+assert "- Analisando histórico de acesso: Página Lógica 0 do PID 102 não é usada há 45ms (Mais antiga)." in exec_res
+assert "- Removendo Página Lógica 0 do PID 102 da RAM -> Salvando no Swap (Disco)." in exec_res
+assert "- Carregando Página Lógica 2 do App_Navegador na Moldura Física 88 (RAM Dinâmica)." in exec_res
+assert "- Tabela de Páginas atualizada: Página Lógica 2 ---> Moldura Física 88." in exec_res
+
+# Verifica integridade pós-substituição
+assert p_nav.pages[2].present is True
+assert p_nav.pages[2].frame_id == 88
+assert f88.owner_name == "App_Navegador"
+assert f88.logical_page == 2
+print("  -> Execução, Page Fault, Evicção LRU e carregamento em moldura: OK!")
+
+print("\n=== TODOS OS 18 TESTES PASSARAM COM 100% DE SUCESSO! ===")
