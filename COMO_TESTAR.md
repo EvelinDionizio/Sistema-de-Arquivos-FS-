@@ -1,10 +1,19 @@
-# 📋 Guia de Testes do Simulador (Etapas 1, 2, 3 e 4)
+# 📋 Guia de Testes do Simulador (Etapas 1, 2, 3, 4 e 5)
 
-Este guia orienta a validação de todos os requisitos exigidos pelo Prof. Douglas Veras e Silva para as **Etapas 1, 2, 3 e 4** da disciplina de Sistemas Operacionais.
+Este guia orienta a validação de todos os requisitos exigidos pelo Prof. Douglas Veras e Silva para as **Etapas 1, 2, 3, 4 e 5** da disciplina de Sistemas Operacionais.
 
 ---
 
 ## ⚡ 1. Teste Rápido (Demonstração Automática)
+
+### Demonstração dos Requisitos da ETAPA 5 (Processos, Syscalls, Concorrência e Escalonamento):
+```bash
+# Com Python 3:
+python simulator.py demo5
+
+# Ou com Node.js:
+node simulator.js demo5
+```
 
 ### Demonstração dos Requisitos da ETAPA 4 (Gerenciamento de Memória, LRU e Compactação):
 ```bash
@@ -33,7 +42,7 @@ python simulator.py demo2
 node simulator.js demo2
 ```
 
-### Demonstração Completa (Etapas 1, 2, 3 e 4):
+### Demonstração Completa (Etapas 1, 2, 3, 4 e 5):
 ```bash
 # Com Python 3:
 python simulator.py demo
@@ -46,7 +55,7 @@ node simulator.js demo
 
 ## 🧪 2. Bateria de Testes Automatizados (Asserts de 100%)
 
-Executa a validação de 18 suítes completas de testes unitários e de integração (Etapas 1, 2, 3 e 4):
+Executa a validação de 23 suítes completas de testes unitários e de integração (Etapas 1, 2, 3, 4 e 5):
 ```bash
 # Com Python 3:
 python test_all.py
@@ -63,6 +72,28 @@ Inicie o simulador interativo:
 ```bash
 python simulator.py
 # ou: node simulator.js
+```
+
+### Teste da ETAPA 5: Processos, Concorrência e Escalonamento
+1. Criação de processos com perfil de E/S e prioridades (Exemplo 5.1):
+```text
+create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"
+create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"
+```
+
+2. Simulação de referências a páginas e resumo da RAM (Exemplo 5.2):
+```text
+run_simulation --process App_Web --steps 3
+```
+
+3. Bloqueio automático por Syscall e Mutex com concorrência de Threads (Exemplo 5.3):
+```text
+simulate_concurrency
+```
+
+4. Escalonamento combinado (Prioridades + Round-Robin com quantum) e métricas (Exemplo 5.4):
+```text
+schedule --algorithm Priority_RR --quantum 2ms
 ```
 
 ### Teste do Requisito 1, 2 e 3 da Etapa 3: Autenticação e Matriz/ACL (Exemplo 3.1)

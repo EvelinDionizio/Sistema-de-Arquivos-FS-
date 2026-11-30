@@ -1,16 +1,16 @@
-# Simulador de Sistema de Arquivos, Entrada/Saída, Segurança & Gerenciamento de Memória (SO) - Etapas 1, 2, 3 e 4
+# Simulador de Sistema de Arquivos, Entrada/Saída, Segurança, Gerenciamento de Memória & Processos (SO) - Etapas 1 a 5
 
 > **Disciplina**: Sistemas Operacionais  
 > **Professor**: Douglas Veras e Silva  
-> **Tema**: Gerenciamento de Arquivos, Hierarquia em Árvore, Alocação de Blocos, Subsistema de E/S, Escalonamento de Braço (HDD), Wear Leveling (SSD), Redundância via RAID, Privilégios e Modos de Execução, Autenticação com Hashing/Salt, Controle de Acesso (ACL), Criptografia em Repouso, Integridade/Antivírus Simulado, Modelo de Alocação Híbrida de Memória (Área Reservada Contígua vs Memória Virtual Paginada), Tradução de Endereços, Page Faults, Swapping, Algoritmo LRU, Fragmentação Interna/Externa e Compactação de RAM.
+> **Tema**: Gerenciamento de Arquivos, Hierarquia em Árvore, Alocação de Blocos, Subsistema de E/S, Escalonamento de Braço (HDD), Wear Leveling (SSD), Redundância via RAID, Privilégios e Modos de Execução, Autenticação com Hashing/Salt, Controle de Acesso (ACL), Criptografia em Repouso, Integridade/Antivírus Simulado, Modelo de Alocação Híbrida de Memória (Área Reservada Contígua vs Memória Virtual Paginada), Tradução de Endereços, Page Faults, Swapping, Algoritmo LRU, Fragmentação Interna/Externa, Compactação de RAM, Criação de Processos com Perfil de I/O (Syscalls Agendadas/Aleatórias), Ciclo de Vida de Processos, Exclusão Mútua de Threads via Mutex, Escalonamento Multinível Combinado (Prioridades + Round-Robin com Quantum) e Cálculo de Métricas (WT, TAT, AWT, ATT, Trocas de Contexto).
 
 ---
 
 ## 📌 Visão Geral do Projeto
 
-Este projeto implementa um **Simulador Integrado de Sistema de Arquivos, Subsistema de Entrada/Saída (E/S), Segurança/Proteção e Gerenciamento de Memória Real/Virtual**, projetado para demonstrar na prática os conceitos fundamentais de sistemas operacionais modernos.
+Este projeto implementa um **Simulador Integrado de Sistema de Arquivos, Subsistema de Entrada/Saída (E/S), Segurança/Proteção, Gerenciamento de Memória Real/Virtual e Gerenciamento de Processos/Concorrência**, projetado para demonstrar na prática os conceitos fundamentais de sistemas operacionais modernos.
 
-O simulador integra quatro grandes etapas:
+O simulador integra cinco grandes etapas:
 
 ### 🗂️ ETAPA 1 — Sistema de Arquivos (File System)
 1. **Hierarquia em Árvore**: Diretórios e arquivos navegáveis com suporte a caminhos absolutos (ex: `/sistema/logs/app.log`) e relativos (ex: `logs/app.log`, `../arquivo.txt`).
@@ -50,44 +50,42 @@ O simulador integra quatro grandes etapas:
 ### 🛡️ ETAPA 3 — Segurança e Proteção
 1. **Privilégios e Modos de Execução**:
    - Diferenciação entre **Modo Usuário** (`MODO_USUARIO`) e **Modo Kernel / Superusuário/Root** (`MODO_KERNEL`).
-   - Operações críticas do sistema (configuração de disco, compactação, alteração de RAID, criação de usuários/grupos, injeção/tamper direto em blocos físicos) exigem privilégios elevados.
+   - Operações críticas do sistema exigem privilégios elevados.
 2. **Gerenciamento de Identidade e Autenticação**:
    - Cadastro de múltiplos usuários e grupos (`root:admin`, `carlos:devs`, `maria:devs`, `joao:users`).
-   - Armazenamento seguro de senhas utilizando algoritmo de hashing **SHA-256** com geração de **Salt** aleatório e independente por usuário.
-   - Comandos: `login`, `logout`, `whoami`, `useradd`, `groupadd`, `users`.
+   - Armazenamento seguro de senhas utilizando algoritmo de hashing **SHA-256** com geração de **Salt** individual aleatório.
 3. **Controle de Acesso ao Sistema de Arquivos (Matriz / ACL)**:
-   - Matriz de Controle de Acesso associada a todos os arquivos e diretórios: permissões de **leitura (r)**, **escrita (w)** e **execução (x)** para **Proprietário**, **Grupo** e **Outros** (formatos octal como `750`, `644`, `777` e simbólico como `rwxr-x---`).
-   - Relatório detalhado e bloqueio estrito em caso de violação de acesso (*Conforme Exemplo 3.1*).
-   - Comandos: `chmod`, `chown`.
+   - Permissões de **leitura (r)**, **escrita (w)** e **execução (x)** para **Proprietário**, **Grupo** e **Outros** (*Conforme Exemplo 3.1*).
 4. **Criptografia e Proteção de Dados em Repouso**:
-   - Criptografia simétrica com keystream derivado via HMAC-SHA256 CTR (zero dependências externas).
-   - O conteúdo confidencial é gravado diretamente criptografado nos blocos físicos do disco antes da persistência (*Conforme Exemplo 3.2*).
-   - Comandos: `encrypt_file <caminho> --key <chave>`, `decrypt_file <caminho> --key <chave>`.
+   - Gravação dos blocos criptografados diretamente na mídia antes da persistência (*Conforme Exemplo 3.2*).
 5. **Mecanismos de Integridade e Anti-Vírus Simulado**:
-   - Rotina de auditoria e varredura de integridade em profundidade (`antivirus_scan <caminho>`).
-   - Verificação de integridade física através de hashes SHA-256 de cada bloco no disco: detecta adulteração direta ou bypass do sistema de arquivos (*Conforme Exemplo 3.2*).
-   - Motor de detecção heurística e por assinaturas maliciosas de vírus (Trojans, Ransomwares, Rootkits, Backdoors).
-   - Comandos de simulação: `tamper_block <id> [dado]` (adulteração direta em baixo nível), `infect_file <caminho> [assinatura]`.
-6. **Auditoria e Logs de Segurança**:
-   - Registro cronológico detalhado de todos os eventos de autenticação, acessos negados, modificações de permissão, criptografia e alertas de integridade (`audit_log`).
+   - Auditoria de hashes SHA-256 de blocos e detecção de vírus/assinaturas maliciosas.
 
 ### 🧠 ETAPA 4 — Gerenciamento de Memória (Memória Real e Virtual)
 1. **Modelo de Alocação Híbrida**:
-   - **Região Estática/Fixa (Reservada)**: Espaço exclusivo de 4 MB na RAM física para o Kernel e processos críticos com alocação contígua e sem paginação. O Núcleo Base do SO ocupa previamente o intervalo `[0.0 MB - 1.0 MB]` (1024 KB).
-   - **Região Dinâmica (Memória Virtual)**: Gerenciada por Paginação com molduras/páginas de 4 KB para processos comuns de usuários, implementando alocação sob demanda (*demand paging*).
-2. **Tradução de Endereços**:
-   - Conversão em tempo real da Página Lógica requisitada pelo processo na Moldura Física correspondente na RAM física (`translate_address --process <nome> --page <n>`).
-   - Identificação imediata de **[HIT]** quando a página reside na RAM ou de **[PAGE FAULT]** quando ausente.
-3. **Gerenciamento de Page Faults e Substituição de Páginas**:
-   - Identificação de falha de página quando a moldura não está presente na RAM.
-   - Algoritmo explícito de substituição de página **LRU** (*Least Recently Used*), rastreando com precisão o tempo de inatividade das páginas ativas para selecionar a moldura da página menos recentemente utilizada como vítima.
-   - Transferência e salvamento da página vítima para a memória secundária (**Swap / Disco**), carregando a nova página lógica requisitada na moldura física liberada (*Conforme Exemplo 4.2*).
+   - **Região Estática/Fixa (Reservada)**: Espaço exclusivo de 4 MB na RAM física para o Kernel e processos críticos com alocação contígua e sem paginação.
+   - **Região Dinâmica (Memória Virtual)**: Gerenciada por Paginação com molduras de 4 KB para processos comuns de usuários sob demanda (*demand paging*).
+2. **Tradução de Endereços**: Conversão de Página Lógica em Moldura Física com detecção de HIT e PAGE FAULT.
+3. **Gerenciamento de Page Faults e Substituição LRU**:
+   - Algoritmo LRU explícito, descarregando página vítima para Swap (Disco) e mapeando a nova moldura (*Conforme Exemplo 4.2*).
 4. **Identificação de Fragmentação e Compactação**:
-   - **Fragmentação Interna**: Relatório periódico e detalhado da taxa de subutilização em Bytes e porcentagem da última página lógica de cada processo em memória virtual.
-   - **Fragmentação Externa**: Diagnóstico de lacunas livres e dispersas na Área Reservada contígua, alertando quando uma requisição contígua falhará por falta de bloco contíguo único, mesmo havendo memória livre total suficiente.
-   - **Mecanismo de Compactação Contígua**: Rotina de desfragmentação da memória reservada (`memory_compact --reserved`), realocando blocos contíguos para consolidar todo o espaço livre no final da região (*Conforme Exemplo 4.1*).
-5. **Análise de Ocupação da RAM Crítica e Memória Virtual**:
-   - Comandos de inspeção `memory_status` (geral), `memory_status --reserved` (mapa e lacunas da área contígua) e `memory_status --virtual` (tabelas de páginas e molduras).
+   - Relatórios de fragmentação interna (desperdício em páginas) e externa (lacunas na área reservada), com compactação contígua (*Conforme Exemplo 4.1*).
+
+### ⚙️ ETAPA 5 — Gerenciamento de Processos e Concorrência
+1. **Interface de Criação com Perfil de I/O (Syscalls Embutidas)**:
+   - Criação de processos definindo nome, burst time (`--burst <N>ms`), prioridade (`--priority <1|2>`), tipo (`critical` ou `normal`) e agendamento de Syscalls (`--syscall "<spec>"` com instante e duração especificados ou evento aleatório) (*Conforme Exemplo 5.1*).
+   - Gestão explícita do ciclo de vida: `NOVO` → `PRONTO` → `EXECUTANDO` → `BLOQUEADO` → `CONCLUÍDO`.
+2. **Simulação de Referências a Páginas e Atualização da RAM**:
+   - Durante o ciclo de instrução, o processo faz referências dinâmicas a páginas de memória virtual (`run_simulation --process <nome> --steps <N>`).
+   - Identificação dinâmica de [HIT] e [PAGE FAULT!], com execução do algoritmo LRU e exibição do resumo das molduras da RAM (*Conforme Exemplo 5.2*).
+3. **Bloqueio Automático (Syscalls e Exclusão Mútua via Mutex)**:
+   - Transição automática para o estado `BLOQUEADO` quando a CPU atinge o tempo agendado de uma Syscall (com cálculo do instante de retorno/desbloqueio).
+   - Bloqueio automático de Threads concorrentes disputando regiões críticas protegidas por `Mutex` (`'Buffer_Video'`) (*Conforme Exemplo 5.3*).
+4. **Escalonamento Combinado (Prioridades + Round-Robin)**:
+   - Escalonador com filas multinível de prioridade (Prioridade 1 = Alta, Prioridade 2 = Baixa) e política Round-Robin com preempção por Quantum especificado (`schedule --algorithm Priority_RR --quantum 2ms`).
+   - Simulação completa da linha do tempo da CPU com preempção por quantum, bloqueios, eventos de retorno de E/S e finalização de processos (*Conforme Exemplo 5.4*).
+5. **Relatório de Métricas do Sistema**:
+   - Cálculo rigoroso de Tempo de Espera (**WT**), Turnaround Time (**TAT**), Tempo Médio de Espera (**AWT** = 6.33 ms), Tempo Médio de Retorno (**ATT** = 12.00 ms), **Trocas de Contexto Totais** (6 trocas) e **Utilização Global da CPU** (100%).
 
 ---
 
@@ -100,6 +98,9 @@ O projeto foi implementado tanto em **Python 3** (`simulator.py`) quanto em **No
 # Modo interativo (Terminal do simulador)
 python simulator.py
 
+# Demonstração rápida da ETAPA 5 (Exemplos 5.1, 5.2, 5.3 e 5.4)
+python simulator.py demo5
+
 # Demonstração rápida da ETAPA 4 (Exemplos 4.1 e 4.2)
 python simulator.py demo4
 
@@ -109,10 +110,10 @@ python simulator.py demo3
 # Demonstração rápida da ETAPA 2 (Exemplos 2.1 e 2.2)
 python simulator.py demo2
 
-# Demonstração completa (Etapas 1, 2, 3 e 4)
+# Demonstração completa (Etapas 1, 2, 3, 4 e 5)
 python simulator.py demo
 
-# Executar bateria de 18 testes automatizados (100% asserts)
+# Executar bateria de 23 testes automatizados (100% asserts)
 python test_all.py
 ```
 
@@ -120,6 +121,9 @@ python test_all.py
 ```bash
 # Modo interativo (Terminal do simulador)
 node simulator.js
+
+# Demonstração rápida da ETAPA 5 (Exemplos 5.1, 5.2, 5.3 e 5.4)
+node simulator.js demo5
 
 # Demonstração rápida da ETAPA 4 (Exemplos 4.1 e 4.2)
 node simulator.js demo4
@@ -130,10 +134,10 @@ node simulator.js demo3
 # Demonstração rápida da ETAPA 2 (Exemplos 2.1 e 2.2)
 node simulator.js demo2
 
-# Demonstração completa (Etapas 1, 2, 3 e 4)
+# Demonstração completa (Etapas 1, 2, 3, 4 e 5)
 node simulator.js demo
 
-# Executar bateria de 18 testes automatizados (100% asserts)
+# Executar bateria de 23 testes automatizados (100% asserts)
 node test_all.js
 ```
 
@@ -145,6 +149,15 @@ testar.bat
 ---
 
 ## 💻 Guia de Comandos do Simulador
+
+### ⚙️ Comandos de Processos, Concorrência e Escalonamento (Etapa 5)
+| Comando | Descrição | Exemplo |
+|---|---|---|
+| `create_process --name <nome> [--burst <N>ms] [--priority <1\|2>] [--syscall <spec>]` | Cria processo com perfil de E/S, prioridade e ciclo de vida PRONTO | `create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"` |
+| `run_simulation --process <nome> [--steps <N>]` | Simula ciclos de CPU com referências a páginas, Page Faults e resumo LRU da RAM | `run_simulation --process App_Web --steps 3` |
+| `simulate_concurrency` | Demonstra transição para BLOQUEADO por Syscall e disputa de Mutex entre Threads | `simulate_concurrency` |
+| `schedule [--algorithm Priority_RR] [--quantum <N>ms]` | Executa escalonamento combinado (Prioridades + Round-Robin) e emite métricas | `schedule --algorithm Priority_RR --quantum 2ms` |
+| `demo5` | Executa a demonstração focada na Etapa 5 | `demo5` |
 
 ### 🧠 Comandos de Gerenciamento de Memória (Etapa 4)
 | Comando | Descrição | Exemplo |
@@ -208,9 +221,97 @@ testar.bat
 | `demo4` | Executa a demonstração focada na Etapa 4 | `demo4` |
 | `exit` | Encerra o simulador | `exit` |
 
+### Exemplo 5.1 — Criação de Processos com Perfil de I/O (Syscalls Agendadas)
+```text
+> create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"
+[CRIAÇÃO DE PROCESSO] PID: 101 | Nome: App_Web | Prioridade: 1 (Alta)
+Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)
+Syscall/I/O  : Agendada para t=3ms (Duração do Bloqueio: 4ms)
+Estado Inicial: PRONTO
+
+> create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"
+[CRIAÇÃO DE PROCESSO] PID: 102 | Nome: App_Render | Prioridade: 2 (Baixa)
+Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)
+Syscall/I/O  : Evento Aleatório Habilitado
+Estado Inicial: PRONTO
+```
+
+### Exemplo 5.2 — Execução com Referências a Páginas e Atualização da RAM
+```text
+> run_simulation --process App_Web --steps 3
+--- STEP 1 (t=1ms) | Executando PID 101 ---
+CPU acessa: Página Lógica 02 -> [RAM: Moldura 05 - HIT] | Histórico LRU: Pág 02 atualizada (t=1ms)
+
+--- STEP 2 (t=2ms) | Executando PID 101 ---
+CPU acessa: Página Lógica 07 -> [RAM: Moldura 12 - HIT] | Histórico LRU: Pág 07 atualizada (t=2ms)
+
+--- STEP 3 (t=3ms) | Executando PID 101 ---
+CPU acessa: Página Lógica 04 -> [PAGE FAULT!]
+Substituição LRU: Página Lógica 01 do PID 102 (não usada há 30ms) removida para o Swap.
+Página Lógica 04 alocada na Moldura 08.
+
+[RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]
++------------------+---------------+-------------------+---------------------+
+| Moldura RAM (F)  | Processo/Pág  | Estado de Acesso  | Último Acesso (LRU) |
++------------------+---------------+-------------------+---------------------+
+|    Moldura 05    | PID 101 / P2  | HIT               | t = 1 ms            |
+|    Moldura 12    | PID 101 / P7  | HIT               | t = 2 ms            |
+|    Moldura 08    | PID 101 / P4  | PAGE FAULT (NEW)  | t = 3 ms            |
++------------------+---------------+-------------------+---------------------+
+```
+
+### Exemplo 5.3 — Bloqueio por Syscall Embutida e Mutex Concorrente
+```text
+--- CONTINUAÇÃO DA EXECUÇÃO (t=3ms) ---
+[SYSCALL DETECTADA]: PID 101 atingiu a instrução de leitura de disco agendada para t=3ms!
+- Mudança de Estado: EXECUTANDO -> BLOQUEADO (E/S de Disco).
+- Tempo de Retorno Previsto do Bloqueio: 4ms (Desbloqueio em t=7ms).
+- CPU liberada -> Escalonador seleciona próximo processo da Fila de Pronto.
+
+[CONCORRÊNCIA DE THREADS EM PID 102]
+[t=4ms] Thread T1 (PID 102) tenta acessar Região Crítica ('Buffer_Video').
+        Mutex [LIVRE] -> T1 adquire o Mutex [BLOQUEADO].
+[t=5ms] Thread T2 (PID 102) tenta acessar Região Crítica ('Buffer_Video').
+        Mutex [BLOQUEADO por T1]!
+
+        - Mudança de Estado de T2: EXECUTANDO -> BLOQUEADO (Aguardando Mutex).
+```
+
+### Exemplo 5.4 — Escalonamento Combinado (Prioridade + Round-Robin) e Métricas Finais
+```text
+> schedule --algorithm Priority_RR --quantum 2ms
+Fila de Pronto Inicial:
+- Prioridade 1 (Alta) : [PID 101 (Burst 8ms), PID 103 (Burst 4ms)]
+- Prioridade 2 (Baixa): [PID 102 (Burst 5ms)]
+
+--- LINHA DO TEMPO DA CPU ---
+[0ms - 2ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1
+[2ms - 4ms] Executando PID 103 | Quantum 2ms expirou -> Volta p/ Fila P1
+[4ms - 7ms] Executando PID 101 | Dispara Syscall -> Estado BLOQUEADO (até t=8ms)
+[7ms - 9ms] Executando PID 103 | PID 103 CONCLUÍDO!
+[8ms]       Evento E/S: PID 101 encerra leitura -> Estado BLOQUEADO -> PRONTO
+[9ms -11ms] Executando PID 101 | PID 101 CONCLUÍDO! (Fila P1 VAZIA)
+[11ms-13ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2
+[13ms-16ms] Executando PID 102 | PID 102 CONCLUÍDO!
+
+================ METRICAS FINAIS DO ESCALONADOR ================
++----------+------------+---------------+-------------------+---------------------+
+| Processo | Prioridade | Tempo Chegada | Tempo Espera (WT) | Turnaround Time(TAT)|
++----------+------------+---------------+-------------------+---------------------+
+| PID 101  |     1      |      0 ms     |        3 ms       |        11 ms        |
+| PID 103  |     1      |      0 ms     |        5 ms       |         9 ms        |
+| PID 102  |     2      |      0 ms     |       11 ms       |        16 ms        |
++----------+------------+---------------+-------------------+---------------------+
+
+* Tempo Médio de Espera (AWT)  : 6.33 ms
+* Tempo Médio de Retorno (ATT) : 12.00 ms
+* Trocas de Contexto Totais    : 6 trocas
+* Utilização Global da CPU     : 100%
+```
+
 ---
 
-## 📊 Exemplos de Execução (Conforme Enunciado)
+## 📊 Exemplos das Etapas Anteriores (Conforme Enunciado)
 
 ### Exemplo 4.1 — Área Reservada (Alocação Contígua, Fragmentação Externa e Compactação)
 ```text
@@ -286,9 +387,97 @@ Memória RAM cheia. Executando Substituição de Página (Algoritmo LRU):
 - Tabela de Páginas atualizada: Página Lógica 2 ---> Moldura Física 88.
 ```
 
+### Exemplo 5.1 — Criação de Processos com Perfil de I/O (Syscalls Agendadas)
+```text
+> create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"
+[CRIAÇÃO DE PROCESSO] PID: 101 | Nome: App_Web | Prioridade: 1 (Alta)
+Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)
+Syscall/I/O  : Agendada para t=3ms (Duração do Bloqueio: 4ms)
+Estado Inicial: PRONTO
+
+> create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"
+[CRIAÇÃO DE PROCESSO] PID: 102 | Nome: App_Render | Prioridade: 2 (Baixa)
+Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)
+Syscall/I/O  : Evento Aleatório Habilitado
+Estado Inicial: PRONTO
+```
+
+### Exemplo 5.2 — Execução com Referências a Páginas e Atualização da RAM
+```text
+> run_simulation --process App_Web --steps 3
+--- STEP 1 (t=1ms) | Executando PID 101 ---
+CPU acessa: Página Lógica 02 -> [RAM: Moldura 05 - HIT] | Histórico LRU: Pág 02 atualizada (t=1ms)
+
+--- STEP 2 (t=2ms) | Executando PID 101 ---
+CPU acessa: Página Lógica 07 -> [RAM: Moldura 12 - HIT] | Histórico LRU: Pág 07 atualizada (t=2ms)
+
+--- STEP 3 (t=3ms) | Executando PID 101 ---
+CPU acessa: Página Lógica 04 -> [PAGE FAULT!]
+Substituição LRU: Página Lógica 01 do PID 102 (não usada há 30ms) removida para o Swap.
+Página Lógica 04 alocada na Moldura 08.
+
+[RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]
++------------------+---------------+-------------------+---------------------+
+| Moldura RAM (F)  | Processo/Pág  | Estado de Acesso  | Último Acesso (LRU) |
++------------------+---------------+-------------------+---------------------+
+|    Moldura 05    | PID 101 / P2  | HIT               | t = 1 ms            |
+|    Moldura 12    | PID 101 / P7  | HIT               | t = 2 ms            |
+|    Moldura 08    | PID 101 / P4  | PAGE FAULT (NEW)  | t = 3 ms            |
++------------------+---------------+-------------------+---------------------+
+```
+
+### Exemplo 5.3 — Bloqueio por Syscall Embutida e Mutex Concorrente
+```text
+--- CONTINUAÇÃO DA EXECUÇÃO (t=3ms) ---
+[SYSCALL DETECTADA]: PID 101 atingiu a instrução de leitura de disco agendada para t=3ms!
+- Mudança de Estado: EXECUTANDO -> BLOQUEADO (E/S de Disco).
+- Tempo de Retorno Previsto do Bloqueio: 4ms (Desbloqueio em t=7ms).
+- CPU liberada -> Escalonador seleciona próximo processo da Fila de Pronto.
+
+[CONCORRÊNCIA DE THREADS EM PID 102]
+[t=4ms] Thread T1 (PID 102) tenta acessar Região Crítica ('Buffer_Video').
+        Mutex [LIVRE] -> T1 adquire o Mutex [BLOQUEADO].
+[t=5ms] Thread T2 (PID 102) tenta acessar Região Crítica ('Buffer_Video').
+        Mutex [BLOQUEADO por T1]!
+
+        - Mudança de Estado de T2: EXECUTANDO -> BLOQUEADO (Aguardando Mutex).
+```
+
+### Exemplo 5.4 — Escalonamento Combinado (Prioridade + Round-Robin) e Métricas Finais
+```text
+> schedule --algorithm Priority_RR --quantum 2ms
+Fila de Pronto Inicial:
+- Prioridade 1 (Alta) : [PID 101 (Burst 8ms), PID 103 (Burst 4ms)]
+- Prioridade 2 (Baixa): [PID 102 (Burst 5ms)]
+
+--- LINHA DO TEMPO DA CPU ---
+[0ms - 2ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1
+[2ms - 4ms] Executando PID 103 | Quantum 2ms expirou -> Volta p/ Fila P1
+[4ms - 7ms] Executando PID 101 | Dispara Syscall -> Estado BLOQUEADO (até t=8ms)
+[7ms - 9ms] Executando PID 103 | PID 103 CONCLUÍDO!
+[8ms]       Evento E/S: PID 101 encerra leitura -> Estado BLOQUEADO -> PRONTO
+[9ms -11ms] Executando PID 101 | PID 101 CONCLUÍDO! (Fila P1 VAZIA)
+[11ms-13ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2
+[13ms-16ms] Executando PID 102 | PID 102 CONCLUÍDO!
+
+================ METRICAS FINAIS DO ESCALONADOR ================
++----------+------------+---------------+-------------------+---------------------+
+| Processo | Prioridade | Tempo Chegada | Tempo Espera (WT) | Turnaround Time(TAT)|
++----------+------------+---------------+-------------------+---------------------+
+| PID 101  |     1      |      0 ms     |        3 ms       |        11 ms        |
+| PID 103  |     1      |      0 ms     |        5 ms       |         9 ms        |
+| PID 102  |     2      |      0 ms     |       11 ms       |        16 ms        |
++----------+------------+---------------+-------------------+---------------------+
+
+* Tempo Médio de Espera (AWT)  : 6.33 ms
+* Tempo Médio de Retorno (ATT) : 12.00 ms
+* Trocas de Contexto Totais    : 6 trocas
+* Utilização Global da CPU     : 100%
+```
+
 ---
 
-## 📊 Exemplos de Execução (Conforme Enunciado)
+## 📊 Exemplos das Etapas Anteriores (Conforme Enunciado)
 
 ### Exemplo 3.1 — Autenticação e Verificação de Matriz/ACL
 ```text

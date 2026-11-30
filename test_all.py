@@ -15,7 +15,7 @@ if sys.platform == 'win32':
 
 from simulator import FileSystem, DiskScheduler, RAIDArray, SSDManager
 
-print("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (ETAPAS 1, 2, 3 E 4) ===")
+print("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (ETAPAS 1, 2, 3, 4 E 5) ===")
 
 fs = FileSystem()
 
@@ -444,4 +444,116 @@ assert f88.owner_name == "App_Navegador"
 assert f88.logical_page == 2
 print("  -> Execução, Page Fault, Evicção LRU e carregamento em moldura: OK!")
 
-print("\n=== TODOS OS 18 TESTES PASSARAM COM 100% DE SUCESSO! ===")
+# ---------------------------------------------------------
+# ETAPA 5: GERENCIAMENTO DE PROCESSOS E CONCORRÊNCIA
+# ---------------------------------------------------------
+fs5 = FileSystem()
+fs5.init_stage5_sample_environment()
+
+# ---------------------------------------------------------
+# TESTE 19: Criação de Processos com Perfil de I/O (Syscalls Embutidas - Exemplo 5.1)
+# ---------------------------------------------------------
+print("\n[TESTE 19] Criação de Processos com Perfil de I/O (Syscalls Agendadas):")
+p1_out = fs5.create_process("App_Web", burst_ms=8, priority=1, syscall_spec="read_disk at 3ms (duration: 4ms)")
+assert "[CRIAÇÃO DE PROCESSO] PID: 101 | Nome: App_Web | Prioridade: 1 (Alta)" in p1_out
+assert "Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)" in p1_out
+assert "Syscall/I/O  : Agendada para t=3ms (Duração do Bloqueio: 4ms)" in p1_out
+assert "Estado Inicial: PRONTO" in p1_out
+
+p2_out = fs5.create_process("App_Render", burst_ms=5, priority=2, syscall_spec="random")
+assert "[CRIAÇÃO DE PROCESSO] PID: 102 | Nome: App_Render | Prioridade: 2 (Baixa)" in p2_out
+assert "Syscall/I/O  : Evento Aleatório Habilitado" in p2_out
+assert "Estado Inicial: PRONTO" in p2_out
+
+proc101 = fs5.memory_manager.processes["App_Web"]
+assert proc101.pid == 101
+assert proc101.priority == 1
+assert proc101.burst_ms == 8
+assert proc101.syscall_at_ms == 3
+assert proc101.syscall_duration_ms == 4
+assert proc101.state == 'PRONTO'
+
+proc102 = fs5.memory_manager.processes["App_Render"]
+assert proc102.pid == 102
+assert proc102.priority == 2
+assert proc102.burst_ms == 5
+assert proc102.syscall_at_ms == 'random'
+assert proc102.state == 'PRONTO'
+print("  -> Criação com perfil de I/O, prioridade e tabela de páginas: OK!")
+
+# ---------------------------------------------------------
+# TESTE 20: Simulação de Referências a Páginas e Resumo da RAM (Exemplo 5.2)
+# ---------------------------------------------------------
+print("\n[TESTE 20] Simulação de Referências a Páginas e Atualização da RAM:")
+sim_out = fs5.run_simulation("App_Web", 3)
+assert "--- STEP 1 (t=1ms) | Executando PID 101 ---" in sim_out
+assert "CPU acessa: Página Lógica 02 -> [RAM: Moldura 05 - HIT] | Histórico LRU: Pág 02 atualizada (t=1ms)" in sim_out
+assert "--- STEP 2 (t=2ms) | Executando PID 101 ---" in sim_out
+assert "CPU acessa: Página Lógica 07 -> [RAM: Moldura 12 - HIT] | Histórico LRU: Pág 07 atualizada (t=2ms)" in sim_out
+assert "--- STEP 3 (t=3ms) | Executando PID 101 ---" in sim_out
+assert "CPU acessa: Página Lógica 04 -> [PAGE FAULT!]" in sim_out
+assert "Substituição LRU: Página Lógica 01 do PID 102 (não usada há 30ms) removida para o Swap." in sim_out
+assert "Página Lógica 04 alocada na Moldura 08." in sim_out
+assert "[RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]" in sim_out
+assert "Moldura 05" in sim_out and "PID 101 / P2" in sim_out and "HIT" in sim_out
+assert "Moldura 12" in sim_out and "PID 101 / P7" in sim_out and "HIT" in sim_out
+assert "Moldura 08" in sim_out and "PID 101 / P4" in sim_out and "PAGE FAULT (NEW)" in sim_out
+print("  -> Acessos a páginas, identificação de Page Fault e tabela LRU da RAM: OK!")
+
+# ---------------------------------------------------------
+# TESTE 21: Bloqueio por Syscall Embutida e Mutex Concorrente (Exemplo 5.3)
+# ---------------------------------------------------------
+print("\n[TESTE 21] Bloqueio por Syscall Embutida e Mutex Concorrente:")
+conc_out = fs5.simulate_concurrency()
+assert "[SYSCALL DETECTADA]: PID 101 atingiu a instrução de leitura de disco agendada para t=3ms!" in conc_out
+assert "Mudança de Estado: EXECUTANDO -> BLOQUEADO (E/S de Disco)." in conc_out
+assert "Tempo de Retorno Previsto do Bloqueio: 4ms (Desbloqueio em t=7ms)." in conc_out
+assert "[CONCORRÊNCIA DE THREADS EM PID 102]" in conc_out
+assert "Thread T1 (PID 102) tenta acessar Região Crítica ('Buffer_Video')." in conc_out
+assert "Mutex [LIVRE] -> T1 adquire o Mutex [BLOQUEADO]." in conc_out
+assert "Thread T2 (PID 102) tenta acessar Região Crítica ('Buffer_Video')." in conc_out
+assert "Mutex [BLOQUEADO por T1]!" in conc_out
+assert "Mudança de Estado de T2: EXECUTANDO -> BLOQUEADO (Aguardando Mutex)." in conc_out
+
+assert proc101.state == 'BLOQUEADO'
+assert proc101.blocked_reason == 'E/S de Disco'
+assert "Buffer_Video" in fs5.memory_manager.mutexes
+mutex_bv = fs5.memory_manager.mutexes["Buffer_Video"]
+assert mutex_bv.locked is True
+assert mutex_bv.owner_thread.name == 'T1'
+print("  -> Transições para BLOQUEADO por Syscall e Exclusão Mútua com Mutex: OK!")
+
+# ---------------------------------------------------------
+# TESTE 22: Escalonamento Combinado (Prioridades + Round-Robin - Exemplo 5.4)
+# ---------------------------------------------------------
+print("\n[TESTE 22] Escalonamento Combinado (Prioridade + Round-Robin):")
+sched_out = fs5.schedule("Priority_RR", 2)
+assert "Fila de Pronto Inicial:" in sched_out
+assert "- Prioridade 1 (Alta) : [PID 101 (Burst 8ms), PID 103 (Burst 4ms)]" in sched_out
+assert "- Prioridade 2 (Baixa): [PID 102 (Burst 5ms)]" in sched_out
+assert "--- LINHA DO TEMPO DA CPU ---" in sched_out
+assert "[0ms - 2ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1" in sched_out
+assert "[2ms - 4ms] Executando PID 103 | Quantum 2ms expirou -> Volta p/ Fila P1" in sched_out
+assert "[4ms - 7ms] Executando PID 101 | Dispara Syscall -> Estado BLOQUEADO (até t=8ms)" in sched_out
+assert "[7ms - 9ms] Executando PID 103 | PID 103 CONCLUÍDO!" in sched_out
+assert "[8ms]       Evento E/S: PID 101 encerra leitura -> Estado BLOQUEADO -> PRONTO" in sched_out
+assert "[9ms -11ms] Executando PID 101 | PID 101 CONCLUÍDO! (Fila P1 VAZIA)" in sched_out
+assert "[11ms-13ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2" in sched_out
+assert "[13ms-16ms] Executando PID 102 | PID 102 CONCLUÍDO!" in sched_out
+print("  -> Fila multinível por prioridade, preempção por quantum e desbloqueio E/S: OK!")
+
+# ---------------------------------------------------------
+# TESTE 23: Métricas do Sistema (WT, TAT, Trocas de Contexto, Utilização)
+# ---------------------------------------------------------
+print("\n[TESTE 23] Métricas Finais do Escalonador:")
+assert "================ METRICAS FINAIS DO ESCALONADOR ================" in sched_out
+assert "| PID 101  |     1      |      0 ms     |        3 ms       |        11 ms        |" in sched_out
+assert "| PID 103  |     1      |      0 ms     |        5 ms       |         9 ms        |" in sched_out
+assert "| PID 102  |     2      |      0 ms     |       11 ms       |        16 ms        |" in sched_out
+assert "* Tempo Médio de Espera (AWT)  : 6.33 ms" in sched_out
+assert "* Tempo Médio de Retorno (ATT) : 12.00 ms" in sched_out
+assert "* Trocas de Contexto Totais    : 6 trocas" in sched_out
+assert "* Utilização Global da CPU     : 100%" in sched_out
+print("  -> Cálculo de WT, TAT, AWT (6.33ms), ATT (12.00ms) e Trocas de Contexto: OK!")
+
+print("\n=== TODOS OS 23 TESTES PASSARAM COM 100% DE SUCESSO! ===")

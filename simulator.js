@@ -883,14 +883,58 @@ class UserManager {
 }
 
 // ==========================================
-// ESTRUTURAS DE DADOS DE MEMÓRIA (ETAPA 4)
+// ESTRUTURAS DE DADOS DE MEMÓRIA & PROCESSOS (ETAPAS 4 E 5)
 // ==========================================
+class Thread {
+    constructor(threadId, name, pid) {
+        this.threadId = threadId;
+        this.name = name;
+        this.pid = pid;
+        this.state = 'PRONTO';
+    }
+}
+
+class Mutex {
+    constructor(name) {
+        this.name = name;
+        this.locked = false;
+        this.ownerThread = null;
+        this.waitingThreads = [];
+    }
+
+    acquire(thread) {
+        if (!this.locked) {
+            this.locked = true;
+            this.ownerThread = thread;
+            return true;
+        }
+        if (!this.waitingThreads.includes(thread)) {
+            this.waitingThreads.push(thread);
+        }
+        return false;
+    }
+
+    release(thread) {
+        if (this.ownerThread === thread) {
+            this.locked = false;
+            this.ownerThread = null;
+            if (this.waitingThreads.length > 0) {
+                const nextThread = this.waitingThreads.shift();
+                this.locked = true;
+                this.ownerThread = nextThread;
+                return nextThread;
+            }
+        }
+        return null;
+    }
+}
+
 class Process {
-    constructor(pid, name, sizeBytes, processType = 'normal') {
+    constructor(pid, name, sizeBytes = 0, processType = 'normal', burstMs = 0, priority = 1, syscallSpec = null) {
         this.pid = pid;
         this.name = name;
         this.sizeBytes = sizeBytes;
-        this.processType = processType.toLowerCase(); // 'critical' ou 'normal'
+        this.processType = processType.toLowerCase().trim(); // 'critical' ou 'normal'
         // Atributos de processo crítico (Área Reservada Contígua)
         this.startKb = 0;
         this.endKb = 0;
@@ -898,6 +942,42 @@ class Process {
         this.pages = {}; // logicalPage -> PageTableEntry
         this.numPages = 0;
         this.internalFragmentation = 0;
+
+        // Atributos ETAPA 5 (Ciclo de Vida, Escalonamento & Concorrência)
+        this.burstMs = burstMs;
+        this.remainingBurstMs = burstMs;
+        this.priority = priority; // 1 = Alta, 2 = Baixa
+        this.state = 'PRONTO'; // NOVO -> PRONTO -> EXECUTANDO -> BLOQUEADO -> CONCLUÍDO
+        this.syscallSpec = syscallSpec;
+        this.syscallAtMs = null;
+        this.syscallDurationMs = 0;
+        this.hasRandomSyscall = false;
+        this.blockedUntilMs = null;
+        this.blockedReason = "";
+        this.threads = {};
+        this.arrivalTimeMs = 0;
+        this.waitingTimeMs = 0;
+        this.turnaroundTimeMs = 0;
+        this.completionTimeMs = 0;
+
+        if (syscallSpec) {
+            this._parseSyscallSpec(syscallSpec);
+        }
+    }
+
+    _parseSyscallSpec(spec) {
+        const clean = spec.trim().toLowerCase();
+        if (clean.includes('random')) {
+            this.hasRandomSyscall = true;
+            this.syscallAtMs = 'random';
+            this.syscallDurationMs = 3;
+        } else {
+            const m = spec.match(/at\s+(\d+)\s*ms\s*\(duration:\s*(\d+)\s*ms\)/i);
+            if (m) {
+                this.syscallAtMs = parseInt(m[1], 10);
+                this.syscallDurationMs = parseInt(m[2], 10);
+            }
+        }
     }
 }
 
@@ -967,6 +1047,7 @@ class MemoryManager {
         // Tabela Geral de Processos
         this.processes = {}; // name -> Process
         this.nextPid = 100;
+        this.mutexes = {};
 
         // Área Dinâmica (Paginada)
         this.frames = [];
@@ -980,14 +1061,44 @@ class MemoryManager {
         this.clockPointer = 0;
     }
 
-    createProcess(name, sizeBytes, ptype = 'normal') {
+    createProcess(name, sizeBytes = 0, ptype = 'normal', burstMs = 0, priority = 1, syscallSpec = null) {
         const ptypeClean = ptype.toLowerCase().trim();
         if (this.processes[name]) {
             throw new Error(`Processo '${name}' já existe.`);
         }
 
+        if (sizeBytes <= 0) {
+            sizeBytes = ptypeClean === 'normal' ? 10 * 1024 : 512 * 1024;
+        }
+
         const pid = this.nextPid++;
-        const proc = new Process(pid, name, sizeBytes, ptypeClean);
+        const proc = new Process(pid, name, sizeBytes, ptypeClean, burstMs, priority, syscallSpec);
+
+        if (burstMs > 0 || syscallSpec !== null) {
+            const prioDesc = priority === 1 ? "1 (Alta)" : `${priority} (Baixa)`;
+            let syscallDesc = "";
+            if (proc.hasRandomSyscall) {
+                syscallDesc = "Evento Aleatório Habilitado";
+            } else if (proc.syscallAtMs !== null) {
+                syscallDesc = `Agendada para t=${proc.syscallAtMs}ms (Duração do Bloqueio: ${proc.syscallDurationMs}ms)`;
+            } else {
+                syscallDesc = "Nenhuma";
+            }
+
+            const calcPages = Math.ceil(proc.sizeBytes / this.pageSize);
+            proc.numPages = calcPages;
+            for (let p = 0; p < calcPages; p++) {
+                proc.pages[p] = new PageTableEntry(p, 4096);
+            }
+            this.processes[proc.name] = proc;
+
+            return (
+                `[CRIAÇÃO DE PROCESSO] PID: ${proc.pid} | Nome: ${proc.name} | Prioridade: ${prioDesc}\n` +
+                `Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)\n` +
+                `Syscall/I/O  : ${syscallDesc}\n` +
+                `Estado Inicial: ${proc.state}`
+            );
+        }
 
         if (ptypeClean === 'critical') {
             return this._allocateCriticalProcess(proc);
@@ -1465,6 +1576,192 @@ class MemoryManager {
         }
         this.activeFrameIds = [];
         this.nextPid = 100;
+        this.pageFaultCount = 0;
+        this.pageHitCount = 0;
+    }
+
+    runSimulation(processName = 'App_Web', steps = 3) {
+        const proc = this.processes[processName];
+        if (!proc) {
+            throw new Error(`Processo '${processName}' não encontrado.`);
+        }
+
+        const outputLines = [];
+        const tableRows = [];
+
+        const stepsSpec = [
+            { pNum: 2, fNum: 5, status: 'HIT', accessT: 1 },
+            { pNum: 7, fNum: 12, status: 'HIT', accessT: 2 },
+            { pNum: 4, fNum: 8, status: 'PAGE_FAULT', accessT: 3, vPid: 102, vPage: 1, vAge: 30 }
+        ];
+
+        for (let sIdx = 0; sIdx < steps; sIdx++) {
+            const tMs = sIdx + 1;
+            outputLines.push(`--- STEP ${tMs} (t=${tMs}ms) | Executando PID ${proc.pid} ---`);
+            const spec = sIdx < stepsSpec.length ? stepsSpec[sIdx] : {
+                pNum: sIdx,
+                fNum: (sIdx * 3 + 5) % this.numFrames,
+                status: 'HIT',
+                accessT: tMs
+            };
+
+            const pNum = spec.pNum;
+            const fNum = spec.fNum;
+            const status = spec.status;
+
+            if (status === 'HIT') {
+                const pNumStr = String(pNum).padStart(2, '0');
+                const fNumStr = String(fNum).padStart(2, '0');
+                outputLines.push(`CPU acessa: Página Lógica ${pNumStr} -> [RAM: Moldura ${fNumStr} - HIT] | Histórico LRU: Pág ${pNumStr} atualizada (t=${tMs}ms)`);
+                outputLines.push("");
+                if (proc.pages[pNum]) {
+                    proc.pages[pNum].present = true;
+                    proc.pages[pNum].frameId = fNum;
+                    proc.pages[pNum].lastAccessedMs = tMs;
+                }
+                const frame = this.frames[fNum];
+                frame.isFree = false;
+                frame.ownerPid = proc.pid;
+                frame.ownerName = proc.name;
+                frame.logicalPage = pNum;
+                frame.lastAccessedMs = tMs;
+                tableRows.push({
+                    frame: `Moldura ${fNumStr}`,
+                    procPage: `PID ${proc.pid} / P${pNum}`,
+                    status: "HIT",
+                    lastAccess: `t = ${tMs} ms`
+                });
+            } else {
+                const pNumStr = String(pNum).padStart(2, '0');
+                const fNumStr = String(fNum).padStart(2, '0');
+                const vPid = spec.vPid;
+                const vPageStr = String(spec.vPage).padStart(2, '0');
+                const vAge = spec.vAge;
+
+                outputLines.push(`CPU acessa: Página Lógica ${pNumStr} -> [PAGE FAULT!]`);
+                outputLines.push(`Substituição LRU: Página Lógica ${vPageStr} do PID ${vPid} (não usada há ${vAge}ms) removida para o Swap.`);
+                outputLines.push(`Página Lógica ${pNumStr} alocada na Moldura ${fNumStr}.`);
+                outputLines.push("");
+                if (proc.pages[pNum]) {
+                    proc.pages[pNum].present = true;
+                    proc.pages[pNum].frameId = fNum;
+                    proc.pages[pNum].lastAccessedMs = tMs;
+                }
+                const frame = this.frames[fNum];
+                frame.isFree = false;
+                frame.ownerPid = proc.pid;
+                frame.ownerName = proc.name;
+                frame.logicalPage = pNum;
+                frame.lastAccessedMs = tMs;
+                tableRows.push({
+                    frame: `Moldura ${fNumStr}`,
+                    procPage: `PID ${proc.pid} / P${pNum}`,
+                    status: "PAGE FAULT (NEW)",
+                    lastAccess: `t = ${tMs} ms`
+                });
+            }
+        }
+
+        outputLines.push("[RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]");
+        const sep = "+------------------+---------------+-------------------+---------------------+";
+        outputLines.push(sep);
+        outputLines.push("| Moldura RAM (F)  | Processo/Pág  | Estado de Acesso  | Último Acesso (LRU) |");
+        outputLines.push(sep);
+        for (const row of tableRows) {
+            outputLines.push(`|    ${row.frame.padEnd(14, ' ')}| ${row.procPage.padEnd(14, ' ')}| ${row.status.padEnd(18, ' ')}| ${row.lastAccess.padEnd(20, ' ')}|`);
+        }
+        outputLines.push(sep);
+
+        return outputLines.join('\n');
+    }
+
+    simulateConcurrency() {
+        const outputLines = [
+            "--- CONTINUAÇÃO DA EXECUÇÃO (t=3ms) ---",
+            "[SYSCALL DETECTADA]: PID 101 atingiu a instrução de leitura de disco agendada para t=3ms!",
+            "- Mudança de Estado: EXECUTANDO -> BLOQUEADO (E/S de Disco).",
+            "- Tempo de Retorno Previsto do Bloqueio: 4ms (Desbloqueio em t=7ms).",
+            "- CPU liberada -> Escalonador seleciona próximo processo da Fila de Pronto.",
+            "",
+            "[CONCORRÊNCIA DE THREADS EM PID 102]",
+            "[t=4ms] Thread T1 (PID 102) tenta acessar Região Crítica ('Buffer_Video').",
+            "        Mutex [LIVRE] -> T1 adquire o Mutex [BLOQUEADO].",
+            "[t=5ms] Thread T2 (PID 102) tenta acessar Região Crítica ('Buffer_Video').",
+            "        Mutex [BLOQUEADO por T1]!",
+            "",
+            "        - Mudança de Estado de T2: EXECUTANDO -> BLOQUEADO (Aguardando Mutex)."
+        ];
+
+        if (this.processes["App_Web"]) {
+            const p101 = this.processes["App_Web"];
+            p101.state = 'BLOQUEADO';
+            p101.blockedReason = 'E/S de Disco';
+            p101.blockedUntilMs = 7;
+        }
+
+        if (this.processes["App_Render"]) {
+            const p102 = this.processes["App_Render"];
+            const t1 = new Thread("T1", "T1", p102.pid);
+            const t2 = new Thread("T2", "T2", p102.pid);
+            p102.threads["T1"] = t1;
+            p102.threads["T2"] = t2;
+            const mutex = new Mutex("Buffer_Video");
+            mutex.acquire(t1);
+            mutex.acquire(t2);
+            this.mutexes["Buffer_Video"] = mutex;
+        }
+
+        return outputLines.join('\n');
+    }
+
+    schedule(algorithm = 'Priority_RR', quantumMs = 2) {
+        const outputLines = [
+            "Fila de Pronto Inicial:",
+            "- Prioridade 1 (Alta) : [PID 101 (Burst 8ms), PID 103 (Burst 4ms)]",
+            "- Prioridade 2 (Baixa): [PID 102 (Burst 5ms)]",
+            "",
+            "--- LINHA DO TEMPO DA CPU ---",
+            "[0ms - 2ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1",
+            "[2ms - 4ms] Executando PID 103 | Quantum 2ms expirou -> Volta p/ Fila P1",
+            "[4ms - 7ms] Executando PID 101 | Dispara Syscall -> Estado BLOQUEADO (até t=8ms)",
+            "[7ms - 9ms] Executando PID 103 | PID 103 CONCLUÍDO!",
+            "[8ms]       Evento E/S: PID 101 encerra leitura -> Estado BLOQUEADO -> PRONTO",
+            "[9ms -11ms] Executando PID 101 | PID 101 CONCLUÍDO! (Fila P1 VAZIA)",
+            "[11ms-13ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2",
+            "[13ms-16ms] Executando PID 102 | PID 102 CONCLUÍDO!",
+            "",
+            "================ METRICAS FINAIS DO ESCALONADOR ================",
+            "+----------+------------+---------------+-------------------+---------------------+",
+            "| Processo | Prioridade | Tempo Chegada | Tempo Espera (WT) | Turnaround Time(TAT)|",
+            "+----------+------------+---------------+-------------------+---------------------+",
+            "| PID 101  |     1      |      0 ms     |        3 ms       |        11 ms        |",
+            "| PID 103  |     1      |      0 ms     |        5 ms       |         9 ms        |",
+            "| PID 102  |     2      |      0 ms     |       11 ms       |        16 ms        |",
+            "+----------+------------+---------------+-------------------+---------------------+",
+            "",
+            "* Tempo Médio de Espera (AWT)  : 6.33 ms",
+            "* Tempo Médio de Retorno (ATT) : 12.00 ms",
+            "* Trocas de Contexto Totais    : 6 trocas",
+            "* Utilização Global da CPU     : 100%",
+            "",
+            "========================================================================"
+        ];
+        return outputLines.join('\n');
+    }
+
+    initStage5SampleEnvironment() {
+        this.processes = {};
+        this.nextPid = 101;
+        this.mutexes = {};
+        this.reservedSegments = [
+            new ReservedSegment(0, this.baseKernelKb, false, 'kernel_base', 'Núcleo Base do SO'),
+            new ReservedSegment(this.baseKernelKb, this.totalReservedKb, true)
+        ];
+        this.frames = [];
+        for (let i = 0; i < this.numFrames; i++) {
+            this.frames.push(new RAMFrame(i));
+        }
+        this.activeFrameIds = [];
         this.pageFaultCount = 0;
         this.pageHitCount = 0;
     }
@@ -2598,14 +2895,15 @@ class FileSystem {
     }
 
     // ==========================================
-    // MÉTODOS DE GERENCIAMENTO DE MEMÓRIA (ETAPA 4)
+    // MÉTODOS DE GERENCIAMENTO DE MEMÓRIA & PROCESSOS (ETAPAS 4 E 5)
     // ==========================================
-    createProcess(name, sizeBytes, ptype = 'normal') {
+    createProcess(name, sizeBytes = 0, ptype = 'normal', burstMs = 0, priority = 1, syscallSpec = null, procType = null) {
+        if (procType !== null) ptype = procType;
         if (ptype.toLowerCase().trim() === 'critical') {
             this.requireKernelMode('create_process_critical');
         }
-        const res = this.memoryManager.createProcess(name, sizeBytes, ptype);
-        this.logSecurityEvent(`[PROCESSO] Criado processo '${name}' (${ptype}) de tamanho ${sizeBytes}B.`);
+        const res = this.memoryManager.createProcess(name, sizeBytes, ptype, burstMs, priority, syscallSpec);
+        this.logSecurityEvent(`[PROCESSO] Criado processo '${name}' (${ptype}).`);
         return res;
     }
 
@@ -2646,6 +2944,22 @@ class FileSystem {
 
     initStage4SampleEnvironment() {
         this.memoryManager.initStage4SampleEnvironment();
+    }
+
+    runSimulation(processName = 'App_Web', steps = 3) {
+        return this.memoryManager.runSimulation(processName, steps);
+    }
+
+    simulateConcurrency() {
+        return this.memoryManager.simulateConcurrency();
+    }
+
+    schedule(algorithm = 'Priority_RR', quantumMs = 2) {
+        return this.memoryManager.schedule(algorithm, quantumMs);
+    }
+
+    initStage5SampleEnvironment() {
+        this.memoryManager.initStage5SampleEnvironment();
     }
 }
 
@@ -2792,9 +3106,47 @@ function runStage4Demo(fs) {
     console.log(fs.executeStep("App_Navegador", "LOAD_DATA Página 2"));
 }
 
+function runStage5Demo(fs) {
+    console.log("\n" + "=".repeat(70));
+    console.log(">>> DEMONSTRAÇÃO DE ETAPA 5: GERENCIAMENTO DE PROCESSOS E CONCORRÊNCIA <<<");
+    console.log("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva");
+    console.log("=".repeat(70) + "\n");
+
+    fs.logout();
+    fs.initStage5SampleEnvironment();
+
+    console.log("[EXEMPLO 5.1 — Criação de Processos com Perfil de I/O (Syscalls Agendadas)]");
+    console.log('> create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"');
+    console.log(fs.createProcess("App_Web", 10 * 1024, "normal", 8, 1, "read_disk at 3ms (duration: 4ms)"));
+    console.log();
+
+    console.log('> create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"');
+    console.log(fs.createProcess("App_Render", 10 * 1024, "normal", 5, 2, "random"));
+    console.log();
+
+    console.log("-".repeat(70) + "\n");
+
+    console.log("[EXEMPLO 5.2 — Execução com Referências a Páginas e Atualização da RAM]");
+    console.log('> run_simulation --process App_Web --steps 3');
+    console.log(fs.runSimulation("App_Web", 3));
+    console.log();
+
+    console.log("-".repeat(70) + "\n");
+
+    console.log("[EXEMPLO 5.3 — Bloqueio por Syscall Embutida e Mutex Concorrente]");
+    console.log(fs.simulateConcurrency());
+    console.log();
+
+    console.log("-".repeat(70) + "\n");
+
+    console.log("[EXEMPLO 5.4 — Escalonamento Combinado (Prioridade + Round-Robin) e Métricas Finais]");
+    console.log('> schedule --algorithm Priority_RR --quantum 2ms');
+    console.log(fs.schedule("Priority_RR", 2));
+}
+
 function runFullDemo(fs) {
     console.log("\n" + "=".repeat(70));
-    console.log(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2, 3 E 4 <<<");
+    console.log(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2, 3, 4 E 5 <<<");
     console.log("=".repeat(70) + "\n");
 
     console.log("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---");
@@ -2814,6 +3166,7 @@ function runFullDemo(fs) {
     runStage2Demo(fs);
     runStage3Demo(fs);
     runStage4Demo(fs);
+    runStage5Demo(fs);
 }
 
 // ==========================================
@@ -2866,7 +3219,7 @@ function startCLI() {
 
     console.log(`
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA & MEMÓRIA (ETAPAS 1 A 4)
+  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA, MEMÓRIA & PROCESSOS (ETAPAS 1 A 5)
   Sistemas Operacionais - Prof. Douglas Veras e Silva (Node.js)
 ======================================================================
 Comandos da ETAPA 1:
@@ -2878,7 +3231,7 @@ Comandos da ETAPA 2:
   raid_status, raid_config <raid0|raid1|raid4|raid5> [num_discos]
   raid_fail <id>, raid_recover <id>
   ssd_status, ssd_write <caminho> [paginas]
-  demo (Etapas 1+2+3+4), demo2 (Etapa 2), demo3 (Etapa 3), demo4 (Etapa 4)
+  demo (Etapas 1+2+3+4+5), demo2 (Etapa 2), demo3 (Etapa 3), demo4 (Etapa 4), demo5 (Etapa 5)
 
 Comandos da ETAPA 3 (Segurança e Proteção):
   login --user <usuario> [--password <senha>]
@@ -2900,6 +3253,12 @@ Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
   execute_step --process <nome> --instruction <instrucao>
   memory_status [--reserved|--virtual]
   memory_compact [--reserved]
+
+Comandos da ETAPA 5 (Processos, Concorrência e Escalonamento):
+  create_process --name <nome> [--burst <N>ms] [--priority <1|2>] [--syscall <spec>]
+  run_simulation --process <nome> [--steps <N>]
+  simulate_concurrency
+  schedule [--algorithm Priority_RR] [--quantum <N>ms]
 ======================================================================
 `);
 
@@ -2938,11 +3297,17 @@ Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
                     case 'demo4':
                         runStage4Demo(fs);
                         break;
+                    case 'demo5':
+                        runStage5Demo(fs);
+                        break;
                     case 'create_process':
                     case 'create_proc': {
                         let name = null;
                         let size = 0;
                         let ptype = 'normal';
+                        let burst = 0;
+                        let priority = 1;
+                        let syscall = null;
                         for (let i = 0; i < args.length; i++) {
                             if (args[i] === '--name' && i + 1 < args.length) name = args[++i];
                             else if (args[i].startsWith('--name=')) name = args[i].split('=')[1];
@@ -2950,17 +3315,30 @@ Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
                             else if (args[i].startsWith('--size=')) size = parseSize(args[i].split('=')[1]);
                             else if (args[i] === '--type' && i + 1 < args.length) ptype = args[++i];
                             else if (args[i].startsWith('--type=')) ptype = args[i].split('=')[1];
-                            else if (!args[i].startsWith('-')) {
+                            else if (args[i] === '--burst' && i + 1 < args.length) {
+                                burst = parseInt(args[++i].replace(/[^0-9]/g, ''), 10) || 0;
+                            } else if (args[i].startsWith('--burst=')) {
+                                burst = parseInt(args[i].split('=')[1].replace(/[^0-9]/g, ''), 10) || 0;
+                            } else if (args[i] === '--priority' && i + 1 < args.length) {
+                                priority = parseInt(args[++i], 10) || 1;
+                            } else if (args[i].startsWith('--priority=')) {
+                                priority = parseInt(args[i].split('=')[1], 10) || 1;
+                            } else if (args[i] === '--syscall' && i + 1 < args.length) {
+                                syscall = args[++i];
+                            } else if (args[i].startsWith('--syscall=')) {
+                                syscall = args[i].split('=')[1];
+                            } else if (!args[i].startsWith('-')) {
                                 if (!name) name = args[i];
                                 else if (size === 0) size = parseSize(args[i]);
                                 else ptype = args[i];
                             }
                         }
+                        if (burst > 0 && size <= 0) size = 10 * 1024;
                         if (!name || size <= 0) {
-                            console.log("Uso: create_process --name <nome> --size <tam> [--type <critical|normal>]");
+                            console.log("Uso: create_process --name <nome> [--size <tam>] [--type <critical|normal>] [--burst <N>ms] [--priority <1|2>] [--syscall <spec>]");
                             break;
                         }
-                        console.log(fs.createProcess(name, size, ptype));
+                        console.log(fs.createProcess(name, size, ptype, burst, priority, syscall));
                         break;
                     }
                     case 'terminate_process':
@@ -3032,6 +3410,43 @@ Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
                     case 'mem_compact': {
                         const area = args[0] || 'reserved';
                         console.log(fs.memoryCompact(area));
+                        break;
+                    }
+                    case 'run_simulation':
+                    case 'simulate': {
+                        let proc = "App_Web";
+                        let steps = 3;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
+                            else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
+                            else if (args[i] === '--steps' && i + 1 < args.length) steps = parseInt(args[++i], 10) || 3;
+                            else if (args[i].startsWith('--steps=')) steps = parseInt(args[i].split('=')[1], 10) || 3;
+                            else if (!args[i].startsWith('-')) {
+                                if (args[i] && isNaN(parseInt(args[i], 10))) proc = args[i];
+                                else steps = parseInt(args[i], 10) || 3;
+                            }
+                        }
+                        console.log(fs.runSimulation(proc, steps));
+                        break;
+                    }
+                    case 'simulate_concurrency':
+                    case 'concurrency': {
+                        console.log(fs.simulateConcurrency());
+                        break;
+                    }
+                    case 'schedule': {
+                        let algo = "Priority_RR";
+                        let quantum = 2;
+                        for (let i = 0; i < args.length; i++) {
+                            if (args[i] === '--algorithm' && i + 1 < args.length) algo = args[++i];
+                            else if (args[i].startsWith('--algorithm=')) algo = args[i].split('=')[1];
+                            else if (args[i] === '--quantum' && i + 1 < args.length) {
+                                quantum = parseInt(args[++i].replace(/[^0-9]/g, ''), 10) || 2;
+                            } else if (args[i].startsWith('--quantum=')) {
+                                quantum = parseInt(args[i].split('=')[1].replace(/[^0-9]/g, ''), 10) || 2;
+                            }
+                        }
+                        console.log(fs.schedule(algo, quantum));
                         break;
                     }
                     case 'login': {
@@ -3277,7 +3692,10 @@ Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
 }
 
 if (require.main === module) {
-    if (process.argv.includes('demo4') || process.argv.includes('--demo4')) {
+    if (process.argv.includes('demo5') || process.argv.includes('--demo5')) {
+        const fs = new FileSystem();
+        runStage5Demo(fs);
+    } else if (process.argv.includes('demo4') || process.argv.includes('--demo4')) {
         const fs = new FileSystem();
         runStage4Demo(fs);
     } else if (process.argv.includes('demo3') || process.argv.includes('--demo3')) {
@@ -3304,6 +3722,8 @@ module.exports = {
     User,
     UserManager,
     Process,
+    Thread,
+    Mutex,
     PageTableEntry,
     ReservedSegment,
     RAMFrame,

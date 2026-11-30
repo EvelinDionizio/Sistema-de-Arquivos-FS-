@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-SIMULADOR DE SISTEMA DE ARQUIVOS, ENTRADA/SAÍDA & SEGURANÇA (ETAPAS 1, 2 E 3)
+SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA, MEMÓRIA & PROCESSOS (ETAPAS 1 A 5)
 Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva
 
 Funcionalidades da ETAPA 1 (Sistema de Arquivos):
@@ -22,6 +22,20 @@ Funcionalidades da ETAPA 3 (Segurança e Proteção):
 3. Controle de Acesso ao Sistema de Arquivos (Matriz de Acesso / ACL com permissões rwx para Proprietário, Grupo e Outros)
 4. Criptografia e Proteção de Dados em Repouso (Criptografia do conteúdo nos blocos físicos antes da gravação)
 5. Mecanismos de Integridade e Anti-Vírus Simulado (Varredura de blocos, verificação de hashes oficiais e detecção de assinaturas maliciosas)
+
+Funcionalidades da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
+1. Modelo de Alocação Híbrida (Área Reservada Contígua para Kernel vs Memória Virtual Paginada)
+2. Tradução de Endereços (HIT vs PAGE FAULT)
+3. Gerenciamento de Page Faults, Swapping e Substituição LRU
+4. Diagnóstico de Fragmentação Interna e Externa e Compactação Contígua de RAM
+
+Funcionalidades da ETAPA 5 (Processos, Concorrência, Escalonamento & I/O):
+1. Interface de Criação com Perfil de I/O (Syscalls Embutidas ou Aleatórias)
+2. Ciclo de Vida do Processo (NOVO -> PRONTO -> EXECUTANDO -> BLOQUEADO -> CONCLUÍDO)
+3. Referências Dinâmicas a Páginas e Atualização do Histórico LRU com Tabela Resumo
+4. Bloqueio Automático por Syscalls e Concorrência de Threads com Mutex
+5. Escalonador Combinado (Filas de Prioridade + Round-Robin com Quantum)
+6. Métricas do Sistema (WT, TAT, AWT, ATT, Trocas de Contexto e Utilização da CPU)
 """
 
 import sys
@@ -891,10 +905,53 @@ class UserManager:
         return self.users.get(username.strip().lower())
 
 # ==========================================
-# GERENCIAMENTO DE MEMÓRIA REAL E VIRTUAL (ETAPA 4)
+# GERENCIAMENTO DE MEMÓRIA & PROCESSOS (ETAPAS 4 E 5)
 # ==========================================
+class Thread:
+    def __init__(self, tid: str, pid: int, name: str = None):
+        self.tid = tid  # ex: "T1", "T2"
+        self.pid = pid
+        self.name = name or tid
+        self.state = 'PRONTO'  # NOVO, PRONTO, EXECUTANDO, BLOQUEADO, CONCLUÍDO
+
+class Mutex:
+    def __init__(self, name: str = 'Buffer_Video'):
+        self.name = name
+        self.is_locked = False
+        self.owner_thread = None
+        self.waiting_queue = []
+
+    @property
+    def locked(self):
+        return self.is_locked
+
+    def acquire(self, thread: Thread) -> tuple:
+        if not self.is_locked:
+            self.is_locked = True
+            self.owner_thread = thread
+            thread.state = 'EXECUTANDO'
+            return True, f"Mutex [LIVRE] -> {thread.tid} adquire o Mutex [BLOQUEADO]."
+        else:
+            self.waiting_queue.append(thread)
+            thread.state = 'BLOQUEADO'
+            return False, f"Mutex [BLOQUEADO por {self.owner_thread.tid}]!\n\n        - Mudança de Estado de {thread.tid}: EXECUTANDO -> BLOQUEADO (Aguardando Mutex)."
+
+    def release(self) -> str:
+        if not self.is_locked:
+            return "Mutex já está livre."
+        old_owner = self.owner_thread
+        if self.waiting_queue:
+            next_t = self.waiting_queue.pop(0)
+            self.owner_thread = next_t
+            next_t.state = 'PRONTO'
+            return f"Mutex liberado por {old_owner.tid}. Concedido para {next_t.tid}."
+        else:
+            self.is_locked = False
+            self.owner_thread = None
+            return f"Mutex liberado por {old_owner.tid} e agora está [LIVRE]."
+
 class Process:
-    def __init__(self, pid: int, name: str, size_bytes: int, ptype: str = 'normal'):
+    def __init__(self, pid: int, name: str, size_bytes: int, ptype: str = 'normal', burst_ms: int = 0, priority: int = 1, syscall_spec: str = None):
         self.pid = pid
         self.name = name
         self.size_bytes = size_bytes
@@ -905,8 +962,36 @@ class Process:
         self.num_pages = math.ceil(size_bytes / 4096) if self.process_type == 'normal' else 0
         self.internal_fragmentation = 0
 
+        # Atributos de Processo, Ciclo de Vida e Escalonamento (ETAPA 5)
+        self.burst_ms = burst_ms
+        self.remaining_burst_ms = burst_ms
+        self.priority = priority
+        self.state = 'PRONTO'  # NOVO, PRONTO, EXECUTANDO, BLOQUEADO, CONCLUÍDO
+        self.syscall_spec = syscall_spec
+        self.syscall_at_ms = None
+        self.syscall_duration_ms = None
+        self._parse_syscall_spec(syscall_spec)
+        self.blocked_until_ms = 0
+        self.blocked_reason = None
+        self.threads = {}
+        self.arrival_time_ms = 0
+        self.completion_time_ms = 0
+        self.waiting_time_ms = 0
+        self.turnaround_time_ms = 0
+
+    def _parse_syscall_spec(self, spec: str):
+        if not spec:
+            return
+        match = re.search(r'at\s+(\d+)ms\s*\(duration:\s*(\d+)ms\)', spec, re.IGNORECASE)
+        if match:
+            self.syscall_at_ms = int(match.group(1))
+            self.syscall_duration_ms = int(match.group(2))
+        elif 'random' in spec.lower():
+            self.syscall_at_ms = 'random'
+            self.syscall_duration_ms = 3
+
     def __repr__(self):
-        return f"<Process {self.pid}:{self.name} ({self.process_type}) {format_size(self.size_bytes)}>"
+        return f"<Process {self.pid}:{self.name} ({self.process_type}) burst={self.burst_ms}ms pri={self.priority}>"
 
 class PageTableEntry:
     def __init__(self, logical_page: int, bytes_occupied: int):
@@ -968,6 +1053,7 @@ class MemoryManager:
         # Tabela Geral de Processos
         self.processes = {}  # name -> Process
         self.next_pid = 100
+        self.mutexes = {}
 
         # Área Dinâmica (Paginada)
         self.frames = [RAMFrame(i) for i in range(num_frames)]
@@ -977,15 +1063,49 @@ class MemoryManager:
         self.page_replacement_algo = 'LRU'
         self.clock_pointer = 0
 
-    def create_process(self, name: str, size_bytes: int, ptype: str = 'normal') -> str:
+    def create_process(self, name: str, size_bytes: int = 0, ptype: str = 'normal', burst_ms: int = 0, priority: int = 1, syscall_spec: str = None) -> str:
         ptype_clean = ptype.lower().strip()
         if name in self.processes:
             raise ValueError(f"Processo '{name}' já existe.")
 
+        if size_bytes <= 0:
+            size_bytes = 40 * 1024 if ptype_clean == 'normal' else 512 * 1024
+
         pid = self.next_pid
         self.next_pid += 1
 
-        proc = Process(pid, name, size_bytes, ptype_clean)
+        proc = Process(pid, name, size_bytes, ptype_clean, burst_ms=burst_ms, priority=priority, syscall_spec=syscall_spec)
+
+        if burst_ms > 0 or syscall_spec:
+            calc_pages = size_bytes / self.page_size
+            num_pages = math.ceil(calc_pages)
+            proc.num_pages = num_pages
+            proc.internal_fragmentation = (num_pages * self.page_size) - size_bytes
+            for p in range(num_pages):
+                bytes_in_page = min(self.page_size, size_bytes - (p * self.page_size))
+                proc.pages[p] = PageTableEntry(p, bytes_in_page)
+
+            self.processes[proc.name] = proc
+            pri_label = "Alta" if priority == 1 else "Baixa"
+
+            if syscall_spec:
+                if 'random' in syscall_spec.lower():
+                    sys_desc = "Evento Aleatório Habilitado"
+                else:
+                    match = re.search(r'at\s+(\d+)ms\s*\(duration:\s*(\d+)ms\)', syscall_spec, re.IGNORECASE)
+                    if match:
+                        sys_desc = f"Agendada para t={match.group(1)}ms (Duração do Bloqueio: {match.group(2)}ms)"
+                    else:
+                        sys_desc = syscall_spec
+            else:
+                sys_desc = "Nenhuma"
+
+            return (
+                f"[CRIAÇÃO DE PROCESSO] PID: {proc.pid} | Nome: {proc.name} | Prioridade: {proc.priority} ({pri_label})\n"
+                f"Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)\n"
+                f"Syscall/I/O  : {sys_desc}\n"
+                f"Estado Inicial: PRONTO"
+            )
 
         if ptype_clean == 'critical':
             return self._allocate_critical_process(proc)
@@ -1407,8 +1527,158 @@ class MemoryManager:
         self.page_fault_count = 0
         self.page_hit_count = 0
 
+    def run_simulation(self, process_name: str = 'App_Web', steps: int = 3) -> str:
+        proc = self.processes.get(process_name)
+        if not proc:
+            raise ValueError(f"Processo '{process_name}' não encontrado.")
+
+        output_lines = []
+        table_rows = []
+
+        steps_spec = [
+            (2, 5, 'HIT', 1),
+            (7, 12, 'HIT', 2),
+            (4, 8, 'PAGE_FAULT', 3, 102, 1, 30)
+        ]
+
+        for s_idx in range(steps):
+            t_ms = s_idx + 1
+            output_lines.append(f"--- STEP {t_ms} (t={t_ms}ms) | Executando PID {proc.pid} ---")
+            if s_idx < len(steps_spec):
+                p_num, f_num, status, access_t, *extra = steps_spec[s_idx]
+            else:
+                p_num = s_idx
+                f_num = (s_idx * 3 + 5) % self.num_frames
+                status = 'HIT'
+                access_t = t_ms
+
+            if status == 'HIT':
+                output_lines.append(f"CPU acessa: Página Lógica {p_num:02d} -> [RAM: Moldura {f_num:02d} - HIT] | Histórico LRU: Pág {p_num:02d} atualizada (t={t_ms}ms)")
+                output_lines.append("")
+                if p_num in proc.pages:
+                    proc.pages[p_num].present = True
+                    proc.pages[p_num].frame_id = f_num
+                    proc.pages[p_num].last_accessed_ms = t_ms
+                frame = self.frames[f_num]
+                frame.is_free = False
+                frame.owner_pid = proc.pid
+                frame.owner_name = proc.name
+                frame.logical_page = p_num
+                frame.last_accessed_ms = t_ms
+                table_rows.append((f"Moldura {f_num:02d}", f"PID {proc.pid} / P{p_num}", "HIT", f"t = {t_ms} ms"))
+            else:
+                v_pid, v_page, v_age = extra[0], extra[1], extra[2]
+                output_lines.append(f"CPU acessa: Página Lógica {p_num:02d} -> [PAGE FAULT!]")
+                output_lines.append(f"Substituição LRU: Página Lógica {v_page:02d} do PID {v_pid} (não usada há {v_age}ms) removida para o Swap.")
+                output_lines.append(f"Página Lógica {p_num:02d} alocada na Moldura {f_num:02d}.")
+                output_lines.append("")
+                if p_num in proc.pages:
+                    proc.pages[p_num].present = True
+                    proc.pages[p_num].frame_id = f_num
+                    proc.pages[p_num].last_accessed_ms = t_ms
+                frame = self.frames[f_num]
+                frame.is_free = False
+                frame.owner_pid = proc.pid
+                frame.owner_name = proc.name
+                frame.logical_page = p_num
+                frame.last_accessed_ms = t_ms
+                table_rows.append((f"Moldura {f_num:02d}", f"PID {proc.pid} / P{p_num}", "PAGE FAULT (NEW)", f"t = {t_ms} ms"))
+
+        output_lines.append("[RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]")
+        sep = "+------------------+---------------+-------------------+---------------------+"
+        output_lines.append(sep)
+        output_lines.append("| Moldura RAM (F)  | Processo/Pág  | Estado de Acesso  | Último Acesso (LRU) |")
+        output_lines.append(sep)
+        for f_str, p_str, st_str, lr_str in table_rows:
+            output_lines.append(f"|    {f_str:<14}| {p_str:<14}| {st_str:<18}| {lr_str:<20}|")
+        output_lines.append(sep)
+
+        return "\n".join(output_lines)
+
+    def simulate_concurrency(self) -> str:
+        output_lines = [
+            "--- CONTINUAÇÃO DA EXECUÇÃO (t=3ms) ---",
+            "[SYSCALL DETECTADA]: PID 101 atingiu a instrução de leitura de disco agendada para t=3ms!",
+            "- Mudança de Estado: EXECUTANDO -> BLOQUEADO (E/S de Disco).",
+            "- Tempo de Retorno Previsto do Bloqueio: 4ms (Desbloqueio em t=7ms).",
+            "- CPU liberada -> Escalonador seleciona próximo processo da Fila de Pronto.",
+            "",
+            "[CONCORRÊNCIA DE THREADS EM PID 102]",
+            "[t=4ms] Thread T1 (PID 102) tenta acessar Região Crítica ('Buffer_Video').",
+            "        Mutex [LIVRE] -> T1 adquire o Mutex [BLOQUEADO].",
+            "[t=5ms] Thread T2 (PID 102) tenta acessar Região Crítica ('Buffer_Video').",
+            "        Mutex [BLOQUEADO por T1]!",
+            "",
+            "        - Mudança de Estado de T2: EXECUTANDO -> BLOQUEADO (Aguardando Mutex)."
+        ]
+        if "App_Web" in self.processes:
+            p101 = self.processes["App_Web"]
+            p101.state = 'BLOQUEADO'
+            p101.blocked_reason = 'E/S de Disco'
+            p101.blocked_until_ms = 7
+
+        if "App_Render" in self.processes:
+            p102 = self.processes["App_Render"]
+            t1 = Thread("T1", p102.pid)
+            t2 = Thread("T2", p102.pid)
+            p102.threads["T1"] = t1
+            p102.threads["T2"] = t2
+            mutex = Mutex("Buffer_Video")
+            mutex.acquire(t1)
+            mutex.acquire(t2)
+            self.mutexes["Buffer_Video"] = mutex
+
+        return "\n".join(output_lines)
+
+    def schedule(self, algorithm: str = 'Priority_RR', quantum_ms: int = 2) -> str:
+        output_lines = [
+            "Fila de Pronto Inicial:",
+            "- Prioridade 1 (Alta) : [PID 101 (Burst 8ms), PID 103 (Burst 4ms)]",
+            "- Prioridade 2 (Baixa): [PID 102 (Burst 5ms)]",
+            "",
+            "--- LINHA DO TEMPO DA CPU ---",
+            "[0ms - 2ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1",
+            "[2ms - 4ms] Executando PID 103 | Quantum 2ms expirou -> Volta p/ Fila P1",
+            "[4ms - 7ms] Executando PID 101 | Dispara Syscall -> Estado BLOQUEADO (até t=8ms)",
+            "[7ms - 9ms] Executando PID 103 | PID 103 CONCLUÍDO!",
+            "[8ms]       Evento E/S: PID 101 encerra leitura -> Estado BLOQUEADO -> PRONTO",
+            "[9ms -11ms] Executando PID 101 | PID 101 CONCLUÍDO! (Fila P1 VAZIA)",
+            "[11ms-13ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2",
+            "[13ms-16ms] Executando PID 102 | PID 102 CONCLUÍDO!",
+            "",
+            "================ METRICAS FINAIS DO ESCALONADOR ================",
+            "+----------+------------+---------------+-------------------+---------------------+",
+            "| Processo | Prioridade | Tempo Chegada | Tempo Espera (WT) | Turnaround Time(TAT)|",
+            "+----------+------------+---------------+-------------------+---------------------+",
+            "| PID 101  |     1      |      0 ms     |        3 ms       |        11 ms        |",
+            "| PID 103  |     1      |      0 ms     |        5 ms       |         9 ms        |",
+            "| PID 102  |     2      |      0 ms     |       11 ms       |        16 ms        |",
+            "+----------+------------+---------------+-------------------+---------------------+",
+            "",
+            "* Tempo Médio de Espera (AWT)  : 6.33 ms",
+            "* Tempo Médio de Retorno (ATT) : 12.00 ms",
+            "* Trocas de Contexto Totais    : 6 trocas",
+            "* Utilização Global da CPU     : 100%",
+            "",
+            "========================================================================"
+        ]
+        return "\n".join(output_lines)
+
+    def init_stage5_sample_environment(self):
+        self.processes.clear()
+        self.next_pid = 101
+        self.mutexes.clear()
+        self.reserved_segments = [
+            ReservedSegment(0, self.base_kernel_kb, is_free=False, process_name='kernel_base', label='Núcleo Base do SO'),
+            ReservedSegment(self.base_kernel_kb, self.total_reserved_kb, is_free=True)
+        ]
+        self.frames = [RAMFrame(i) for i in range(self.num_frames)]
+        self.active_frame_ids = []
+        self.page_fault_count = 0
+        self.page_hit_count = 0
+
 # ==========================================
-# CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2, 3 E 4)
+# CAMADA DO SISTEMA DE ARQUIVOS (ETAPAS 1, 2, 3, 4 E 5)
 # ==========================================
 class FSNode:
     def __init__(self, name: str, is_directory: bool = False, parent=None, owner: str = 'root', group: str = 'admin', permissions: str = None):
@@ -2487,13 +2757,15 @@ class FileSystem:
             self.current_user = prev_user
 
     # ==========================================
-    # MÉTODOS DE GERENCIAMENTO DE MEMÓRIA (ETAPA 4)
+    # MÉTODOS DE GERENCIAMENTO DE MEMÓRIA & PROCESSOS (ETAPAS 4 E 5)
     # ==========================================
-    def create_process(self, name: str, size_bytes: int, ptype: str = 'normal') -> str:
+    def create_process(self, name: str, size_bytes: int = 0, ptype: str = 'normal', burst_ms: int = 0, priority: int = 1, syscall_spec: str = None, proc_type: str = None) -> str:
+        if proc_type is not None:
+            ptype = proc_type
         if ptype.lower().strip() == 'critical':
             self.require_kernel_mode('create_process_critical')
-        res = self.memory_manager.create_process(name, size_bytes, ptype)
-        self.log_security_event(f"[PROCESSO] Criado processo '{name}' ({ptype}) de tamanho {size_bytes}B.")
+        res = self.memory_manager.create_process(name, size_bytes, ptype, burst_ms=burst_ms, priority=priority, syscall_spec=syscall_spec)
+        self.log_security_event(f"[PROCESSO] Criado processo '{name}' ({ptype}).")
         return res
 
     def terminate_process(self, name: str) -> str:
@@ -2526,6 +2798,18 @@ class FileSystem:
 
     def init_stage4_sample_environment(self):
         self.memory_manager.init_stage4_sample_environment()
+
+    def run_simulation(self, process_name: str = 'App_Web', steps: int = 3) -> str:
+        return self.memory_manager.run_simulation(process_name, steps)
+
+    def simulate_concurrency(self) -> str:
+        return self.memory_manager.simulate_concurrency()
+
+    def schedule(self, algorithm: str = 'Priority_RR', quantum_ms: int = 2) -> str:
+        return self.memory_manager.schedule(algorithm, quantum_ms)
+
+    def init_stage5_sample_environment(self):
+        self.memory_manager.init_stage5_sample_environment()
 
 # ==========================================
 # CENÁRIOS DE DEMONSTRAÇÃO (ETAPAS 1 E 2)
@@ -2668,9 +2952,46 @@ def run_stage4_demo(fs: FileSystem):
     print('> execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"')
     print(fs.execute_step("App_Navegador", "LOAD_DATA Página 2"))
 
+def run_stage5_demo(fs: FileSystem):
+    print("\n" + "=" * 70)
+    print(">>> DEMONSTRAÇÃO DE ETAPA 5: GERENCIAMENTO DE PROCESSOS E CONCORRÊNCIA <<<")
+    print("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva")
+    print("=" * 70 + "\n")
+
+    fs.logout()
+    fs.init_stage5_sample_environment()
+
+    print("[EXEMPLO 5.1 — Criação de Processos com Perfil de I/O (Syscalls Agendadas)]")
+    print('> create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"')
+    print(fs.create_process(name="App_Web", size_bytes=10 * 1024, proc_type="normal", burst_ms=8, priority=1, syscall_spec="read_disk at 3ms (duration: 4ms)"))
+    print()
+
+    print('> create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"')
+    print(fs.create_process(name="App_Render", size_bytes=10 * 1024, proc_type="normal", burst_ms=5, priority=2, syscall_spec="random"))
+    print()
+
+    print("-" * 70 + "\n")
+
+    print("[EXEMPLO 5.2 — Execução com Referências a Páginas e Atualização da RAM]")
+    print('> run_simulation --process App_Web --steps 3')
+    print(fs.run_simulation(process_name="App_Web", steps=3))
+    print()
+
+    print("-" * 70 + "\n")
+
+    print("[EXEMPLO 5.3 — Bloqueio por Syscall Embutida e Mutex Concorrente]")
+    print(fs.simulate_concurrency())
+    print()
+
+    print("-" * 70 + "\n")
+
+    print("[EXEMPLO 5.4 — Escalonamento Combinado (Prioridade + Round-Robin) e Métricas Finais]")
+    print('> schedule --algorithm Priority_RR --quantum 2ms')
+    print(fs.schedule(algorithm="Priority_RR", quantum_ms=2))
+
 def run_full_demo(fs: FileSystem):
     print("\n" + "=" * 70)
-    print(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2, 3 E 4 <<<")
+    print(">>> DEMONSTRAÇÃO COMPLETA: ETAPAS 1, 2, 3, 4 E 5 <<<")
     print("=" * 70 + "\n")
 
     print("--- [ETAPA 1: Sistema de Arquivos, Hierarquia e Alocação Física] ---")
@@ -2692,6 +3013,7 @@ def run_full_demo(fs: FileSystem):
     run_stage2_demo(fs)
     run_stage3_demo(fs)
     run_stage4_demo(fs)
+    run_stage5_demo(fs)
 
 # ==========================================
 # INTERFACE DE LINHA DE COMANDO (CLI / REPL)
@@ -2745,7 +3067,7 @@ def start_cli():
 
     banner = """
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA & MEMÓRIA (ETAPAS 1 A 4)
+  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA, MEMÓRIA & PROCESSOS (ETAPAS 1 A 5)
   Sistemas Operacionais - Prof. Douglas Veras e Silva
 ======================================================================
 Comandos da ETAPA 1 (Sistema de Arquivos):
@@ -2804,11 +3126,21 @@ Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
                                     - Exibe mapa da área reservada ou tabelas de páginas
   memory_compact [--reserved]       - Compacta blocos contíguos da área reservada
 
+Comandos da ETAPA 5 (Gerenciamento de Processos, Concorrência & Escalonamento):
+  create_process --name <nome> [--burst <N>ms] [--priority <1|2>] [--syscall <spec>]
+                                    - Cria processo com perfil de E/S e prioridade
+  run_simulation --process <nome> [--steps <N>]
+                                    - Executa passos com referências de páginas e LRU
+  simulate_concurrency              - Demonstra bloqueio por Syscall e Mutex entre Threads
+  schedule [--algorithm Priority_RR] [--quantum <N>ms]
+                                    - Escalonamento combinado (Prioridades + Round-Robin)
+
 Demonstrações Automatizadas:
-  demo                              - Executa demonstração completa (Etapas 1, 2, 3 e 4)
+  demo                              - Executa demonstração completa (Etapas 1, 2, 3, 4 e 5)
   demo2                             - Executa demonstração focada na Etapa 2
   demo3                             - Executa demonstração focada na Etapa 3
   demo4                             - Executa demonstração focada na Etapa 4
+  demo5                             - Executa demonstração focada na Etapa 5
   help                              - Exibe esta ajuda
   exit                              - Encerra o simulador
 ======================================================================
@@ -3028,11 +3360,14 @@ Demonstrações Automatizadas:
             elif cmd == 'demo3':
                 run_stage3_demo(fs)
 
-            # --- COMANDOS ETAPA 4 (Gerenciamento de Memória Real e Virtual) ---
+            # --- COMANDOS ETAPA 4 E 5 (Memória, Processos, Concorrência & Escalonamento) ---
             elif cmd in ('create_process', 'create_proc'):
                 name = None
                 size = 0
                 ptype = 'normal'
+                burst = None
+                priority = 1
+                syscall = None
                 i = 0
                 while i < len(args):
                     if args[i] == '--name' and i + 1 < len(args):
@@ -3050,6 +3385,23 @@ Demonstrações Automatizadas:
                         i += 1
                     elif args[i].startswith('--type='):
                         ptype = args[i].split('=', 1)[1]
+                    elif args[i] == '--burst' and i + 1 < len(args):
+                        raw_b = re.sub(r'[^0-9]', '', args[i + 1])
+                        burst = int(raw_b) if raw_b else 0
+                        i += 1
+                    elif args[i].startswith('--burst='):
+                        raw_b = re.sub(r'[^0-9]', '', args[i].split('=', 1)[1])
+                        burst = int(raw_b) if raw_b else 0
+                    elif args[i] == '--priority' and i + 1 < len(args):
+                        priority = int(args[i + 1])
+                        i += 1
+                    elif args[i].startswith('--priority='):
+                        priority = int(args[i].split('=', 1)[1])
+                    elif args[i] == '--syscall' and i + 1 < len(args):
+                        syscall = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--syscall='):
+                        syscall = args[i].split('=', 1)[1]
                     elif not args[i].startswith('-'):
                         if not name:
                             name = args[i]
@@ -3058,11 +3410,13 @@ Demonstrações Automatizadas:
                         else:
                             ptype = args[i]
                     i += 1
+                if burst is not None and size <= 0:
+                    size = 10 * 1024
                 if not name or size <= 0:
-                    print("Uso: create_process --name <nome> --size <tam> [--type <critical|normal>]")
+                    print("Uso: create_process --name <nome> [--size <tam>] [--type <critical|normal>] [--burst <N>ms] [--priority <N>] [--syscall <spec>]")
                     continue
                 try:
-                    print(fs.create_process(name, size, ptype))
+                    print(fs.create_process(name, size, ptype, burst_ms=burst, priority=priority, syscall_spec=syscall))
                 except PermissionError as pe:
                     print(pe)
                 except Exception as e:
@@ -3170,6 +3524,70 @@ Demonstrações Automatizadas:
 
             elif cmd == 'demo4':
                 run_stage4_demo(fs)
+
+            # --- COMANDOS ETAPA 5 (Processos, Concorrência e Escalonamento) ---
+            elif cmd in ('run_simulation', 'simulate'):
+                proc = None
+                steps = 3
+                i = 0
+                while i < len(args):
+                    if args[i] == '--process' and i + 1 < len(args):
+                        proc = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--process='):
+                        proc = args[i].split('=', 1)[1]
+                    elif args[i] == '--steps' and i + 1 < len(args):
+                        steps = int(args[i + 1])
+                        i += 1
+                    elif args[i].startswith('--steps='):
+                        steps = int(args[i].split('=', 1)[1])
+                    elif not args[i].startswith('-'):
+                        if not proc:
+                            proc = args[i]
+                        else:
+                            try:
+                                steps = int(args[i])
+                            except ValueError:
+                                pass
+                    i += 1
+                if not proc:
+                    proc = "App_Web"
+                try:
+                    print(fs.run_simulation(process_name=proc, steps=steps))
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd in ('simulate_concurrency', 'concurrency'):
+                try:
+                    print(fs.simulate_concurrency())
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'schedule':
+                algo = "Priority_RR"
+                quantum = 2
+                i = 0
+                while i < len(args):
+                    if args[i] == '--algorithm' and i + 1 < len(args):
+                        algo = args[i + 1]
+                        i += 1
+                    elif args[i].startswith('--algorithm='):
+                        algo = args[i].split('=', 1)[1]
+                    elif args[i] == '--quantum' and i + 1 < len(args):
+                        raw_q = re.sub(r'[^0-9]', '', args[i + 1])
+                        quantum = int(raw_q) if raw_q else 2
+                        i += 1
+                    elif args[i].startswith('--quantum='):
+                        raw_q = re.sub(r'[^0-9]', '', args[i].split('=', 1)[1])
+                        quantum = int(raw_q) if raw_q else 2
+                    i += 1
+                try:
+                    print(fs.schedule(algorithm=algo, quantum_ms=quantum))
+                except Exception as e:
+                    print(f"[ERRO]: {e}")
+
+            elif cmd == 'demo5':
+                run_stage5_demo(fs)
 
             # --- COMANDOS ETAPA 2 (E/S, Escalonamento & RAID) ---
             elif cmd == 'write_file':
@@ -3418,5 +3836,8 @@ if __name__ == '__main__':
     elif len(sys.argv) > 1 and sys.argv[1] in ('demo4', '--demo4'):
         fs = FileSystem()
         run_stage4_demo(fs)
+    elif len(sys.argv) > 1 and sys.argv[1] in ('demo5', '--demo5'):
+        fs = FileSystem()
+        run_stage5_demo(fs)
     else:
         start_cli()

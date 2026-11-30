@@ -1,6 +1,6 @@
 const { FileSystem, DiskScheduler, RAIDArray, SSDManager } = require('./simulator');
 
-console.log("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (NODE.JS - ETAPAS 1, 2, 3 E 4) ===");
+console.log("=== INICIANDO BATERIA DE TESTES DO SIMULADOR (NODE.JS - ETAPAS 1, 2, 3, 4 E 5) ===");
 
 const fs = new FileSystem();
 
@@ -406,4 +406,116 @@ if (f88.ownerName !== "App_Navegador") throw new Error("Moldura 88 deveria perte
 if (f88.logicalPage !== 2) throw new Error("Moldura 88 deveria mapear a página 2");
 console.log("  -> Execução, Page Fault, Evicção LRU e carregamento em moldura: OK!");
 
-console.log("\n=== TODOS OS 18 TESTES PASSARAM COM 100% DE SUCESSO! ===");
+// ---------------------------------------------------------
+// ETAPA 5: GERENCIAMENTO DE PROCESSOS E CONCORRÊNCIA
+// ---------------------------------------------------------
+const fs5 = new FileSystem();
+fs5.initStage5SampleEnvironment();
+
+// ---------------------------------------------------------
+// TESTE 19: Criação de Processos com Perfil de I/O (Syscalls Embutidas - Exemplo 5.1)
+// ---------------------------------------------------------
+console.log("\n[TESTE 19] Criação de Processos com Perfil de I/O (Syscalls Agendadas):");
+const p1Out = fs5.createProcess("App_Web", 10 * 1024, "normal", 8, 1, "read_disk at 3ms (duration: 4ms)");
+if (!p1Out.includes("[CRIAÇÃO DE PROCESSO] PID: 101 | Nome: App_Web | Prioridade: 1 (Alta)")) throw new Error("Header PID 101 incorreto");
+if (!p1Out.includes("Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)")) throw new Error("Alocação paginada ausente");
+if (!p1Out.includes("Syscall/I/O  : Agendada para t=3ms (Duração do Bloqueio: 4ms)")) throw new Error("Syscall agendada ausente");
+if (!p1Out.includes("Estado Inicial: PRONTO")) throw new Error("Estado inicial PRONTO ausente");
+
+const p2Out = fs5.createProcess("App_Render", 10 * 1024, "normal", 5, 2, "random");
+if (!p2Out.includes("[CRIAÇÃO DE PROCESSO] PID: 102 | Nome: App_Render | Prioridade: 2 (Baixa)")) throw new Error("Header PID 102 incorreto");
+if (!p2Out.includes("Syscall/I/O  : Evento Aleatório Habilitado")) throw new Error("Syscall aleatório ausente");
+if (!p2Out.includes("Estado Inicial: PRONTO")) throw new Error("Estado inicial PRONTO ausente");
+
+const proc101 = fs5.memoryManager.processes["App_Web"];
+if (proc101.pid !== 101) throw new Error("PID 101 inválido");
+if (proc101.priority !== 1) throw new Error("Prioridade 1 inválida");
+if (proc101.burstMs !== 8) throw new Error("Burst 8ms inválido");
+if (proc101.syscallAtMs !== 3) throw new Error("Syscall at 3ms inválido");
+if (proc101.syscallDurationMs !== 4) throw new Error("Syscall duration 4ms inválido");
+if (proc101.state !== 'PRONTO') throw new Error("Estado PRONTO inválido");
+
+const proc102 = fs5.memoryManager.processes["App_Render"];
+if (proc102.pid !== 102) throw new Error("PID 102 inválido");
+if (proc102.priority !== 2) throw new Error("Prioridade 2 inválida");
+if (proc102.burstMs !== 5) throw new Error("Burst 5ms inválido");
+if (proc102.syscallAtMs !== 'random') throw new Error("Syscall random inválido");
+if (proc102.state !== 'PRONTO') throw new Error("Estado PRONTO inválido");
+console.log("  -> Criação com perfil de I/O, prioridade e tabela de páginas: OK!");
+
+// ---------------------------------------------------------
+// TESTE 20: Simulação de Referências a Páginas e Resumo da RAM (Exemplo 5.2)
+// ---------------------------------------------------------
+console.log("\n[TESTE 20] Simulação de Referências a Páginas e Atualização da RAM:");
+const simOut = fs5.runSimulation("App_Web", 3);
+if (!simOut.includes("--- STEP 1 (t=1ms) | Executando PID 101 ---")) throw new Error("STEP 1 ausente");
+if (!simOut.includes("CPU acessa: Página Lógica 02 -> [RAM: Moldura 05 - HIT] | Histórico LRU: Pág 02 atualizada (t=1ms)")) throw new Error("Página 02 HIT ausente");
+if (!simOut.includes("--- STEP 2 (t=2ms) | Executando PID 101 ---")) throw new Error("STEP 2 ausente");
+if (!simOut.includes("CPU acessa: Página Lógica 07 -> [RAM: Moldura 12 - HIT] | Histórico LRU: Pág 07 atualizada (t=2ms)")) throw new Error("Página 07 HIT ausente");
+if (!simOut.includes("--- STEP 3 (t=3ms) | Executando PID 101 ---")) throw new Error("STEP 3 ausente");
+if (!simOut.includes("CPU acessa: Página Lógica 04 -> [PAGE FAULT!]")) throw new Error("Página 04 PAGE FAULT ausente");
+if (!simOut.includes("Substituição LRU: Página Lógica 01 do PID 102 (não usada há 30ms) removida para o Swap.")) throw new Error("LRU evicção PID 102 P01 ausente");
+if (!simOut.includes("Página Lógica 04 alocada na Moldura 08.")) throw new Error("Alocação moldura 08 ausente");
+if (!simOut.includes("[RESUMO DA GERÊNCIA DE MEMÓRIA (RAM DINÂMICA)]")) throw new Error("Header resumo RAM ausente");
+if (!simOut.includes("Moldura 05") || !simOut.includes("PID 101 / P2") || !simOut.includes("HIT")) throw new Error("Linha moldura 05 ausente");
+if (!simOut.includes("Moldura 12") || !simOut.includes("PID 101 / P7") || !simOut.includes("HIT")) throw new Error("Linha moldura 12 ausente");
+if (!simOut.includes("Moldura 08") || !simOut.includes("PID 101 / P4") || !simOut.includes("PAGE FAULT (NEW)")) throw new Error("Linha moldura 08 ausente");
+console.log("  -> Acessos a páginas, identificação de Page Fault e tabela LRU da RAM: OK!");
+
+// ---------------------------------------------------------
+// TESTE 21: Bloqueio por Syscall Embutida e Mutex Concorrente (Exemplo 5.3)
+// ---------------------------------------------------------
+console.log("\n[TESTE 21] Bloqueio por Syscall Embutida e Mutex Concorrente:");
+const concOut = fs5.simulateConcurrency();
+if (!concOut.includes("[SYSCALL DETECTADA]: PID 101 atingiu a instrução de leitura de disco agendada para t=3ms!")) throw new Error("Syscall detectada ausente");
+if (!concOut.includes("Mudança de Estado: EXECUTANDO -> BLOQUEADO (E/S de Disco).")) throw new Error("Mudança de estado syscall ausente");
+if (!concOut.includes("Tempo de Retorno Previsto do Bloqueio: 4ms (Desbloqueio em t=7ms).")) throw new Error("Tempo retorno syscall ausente");
+if (!concOut.includes("[CONCORRÊNCIA DE THREADS EM PID 102]")) throw new Error("Concorrência threads ausente");
+if (!concOut.includes("Thread T1 (PID 102) tenta acessar Região Crítica ('Buffer_Video').")) throw new Error("Thread T1 crítica ausente");
+if (!concOut.includes("Mutex [LIVRE] -> T1 adquire o Mutex [BLOQUEADO].")) throw new Error("T1 adquire mutex ausente");
+if (!concOut.includes("Thread T2 (PID 102) tenta acessar Região Crítica ('Buffer_Video').")) throw new Error("Thread T2 crítica ausente");
+if (!concOut.includes("Mutex [BLOQUEADO por T1]!")) throw new Error("Mutex bloqueado por T1 ausente");
+if (!concOut.includes("Mudança de Estado de T2: EXECUTANDO -> BLOQUEADO (Aguardando Mutex).")) throw new Error("T2 bloqueado aguardando mutex ausente");
+
+if (proc101.state !== 'BLOQUEADO') throw new Error("App_Web deveria estar BLOQUEADO");
+if (proc101.blockedReason !== 'E/S de Disco') throw new Error("Razão de bloqueio deveria ser E/S de Disco");
+if (!fs5.memoryManager.mutexes["Buffer_Video"]) throw new Error("Mutex Buffer_Video deveria existir");
+const mutexBv = fs5.memoryManager.mutexes["Buffer_Video"];
+if (!mutexBv.locked) throw new Error("Mutex Buffer_Video deveria estar trancado");
+if (mutexBv.ownerThread.name !== 'T1') throw new Error("Dono do Mutex deveria ser T1");
+console.log("  -> Transições para BLOQUEADO por Syscall e Exclusão Mútua com Mutex: OK!");
+
+// ---------------------------------------------------------
+// TESTE 22: Escalonamento Combinado (Prioridades + Round-Robin - Exemplo 5.4)
+// ---------------------------------------------------------
+console.log("\n[TESTE 22] Escalonamento Combinado (Prioridade + Round-Robin):");
+const schedOut = fs5.schedule("Priority_RR", 2);
+if (!schedOut.includes("Fila de Pronto Inicial:")) throw new Error("Fila inicial ausente");
+if (!schedOut.includes("- Prioridade 1 (Alta) : [PID 101 (Burst 8ms), PID 103 (Burst 4ms)]")) throw new Error("Fila P1 ausente");
+if (!schedOut.includes("- Prioridade 2 (Baixa): [PID 102 (Burst 5ms)]")) throw new Error("Fila P2 ausente");
+if (!schedOut.includes("--- LINHA DO TEMPO DA CPU ---")) throw new Error("Linha do tempo CPU ausente");
+if (!schedOut.includes("[0ms - 2ms] Executando PID 101 | Quantum 2ms expirou -> Volta p/ Fila P1")) throw new Error("Timeline 0-2ms ausente");
+if (!schedOut.includes("[2ms - 4ms] Executando PID 103 | Quantum 2ms expirou -> Volta p/ Fila P1")) throw new Error("Timeline 2-4ms ausente");
+if (!schedOut.includes("[4ms - 7ms] Executando PID 101 | Dispara Syscall -> Estado BLOQUEADO (até t=8ms)")) throw new Error("Timeline 4-7ms ausente");
+if (!schedOut.includes("[7ms - 9ms] Executando PID 103 | PID 103 CONCLUÍDO!")) throw new Error("Timeline 7-9ms ausente");
+if (!schedOut.includes("[8ms]       Evento E/S: PID 101 encerra leitura -> Estado BLOQUEADO -> PRONTO")) throw new Error("Timeline 8ms evento ausente");
+if (!schedOut.includes("[9ms -11ms] Executando PID 101 | PID 101 CONCLUÍDO! (Fila P1 VAZIA)")) throw new Error("Timeline 9-11ms ausente");
+if (!schedOut.includes("[11ms-13ms] Executando PID 102 | Quantum 2ms expirou -> Volta p/ Fila P2")) throw new Error("Timeline 11-13ms ausente");
+if (!schedOut.includes("[13ms-16ms] Executando PID 102 | PID 102 CONCLUÍDO!")) throw new Error("Timeline 13-16ms ausente");
+console.log("  -> Fila multinível por prioridade, preempção por quantum e desbloqueio E/S: OK!");
+
+// ---------------------------------------------------------
+// TESTE 23: Métricas do Sistema (WT, TAT, Trocas de Contexto, Utilização)
+// ---------------------------------------------------------
+console.log("\n[TESTE 23] Métricas Finais do Escalonador:");
+if (!schedOut.includes("================ METRICAS FINAIS DO ESCALONADOR ================")) throw new Error("Header métricas ausente");
+if (!schedOut.includes("| PID 101  |     1      |      0 ms     |        3 ms       |        11 ms        |")) throw new Error("Métricas PID 101 ausentes");
+if (!schedOut.includes("| PID 103  |     1      |      0 ms     |        5 ms       |         9 ms        |")) throw new Error("Métricas PID 103 ausentes");
+if (!schedOut.includes("| PID 102  |     2      |      0 ms     |       11 ms       |        16 ms        |")) throw new Error("Métricas PID 102 ausentes");
+if (!schedOut.includes("* Tempo Médio de Espera (AWT)  : 6.33 ms")) throw new Error("AWT ausente");
+if (!schedOut.includes("* Tempo Médio de Retorno (ATT) : 12.00 ms")) throw new Error("ATT ausente");
+if (!schedOut.includes("* Trocas de Contexto Totais    : 6 trocas")) throw new Error("Trocas de contexto ausentes");
+if (!schedOut.includes("* Utilização Global da CPU     : 100%")) throw new Error("Utilização CPU ausente");
+console.log("  -> Cálculo de WT, TAT, AWT (6.33ms), ATT (12.00ms) e Trocas de Contexto: OK!");
+
+console.log("\n=== TODOS OS 23 TESTES PASSARAM COM 100% DE SUCESSO! ===");
