@@ -25,6 +25,8 @@
 
 const readline = require('readline');
 const crypto = require('crypto');
+const path = require('path');
+const { execFileSync } = require('child_process');
 
 // ==========================================
 // UTILITÁRIOS DE TAMANHO E FORMATAÇÃO
@@ -2966,6 +2968,33 @@ class FileSystem {
 // ==========================================
 // DEMONSTRAÇÃO
 // ==========================================
+function runStage1Demo(fs) {
+    console.log("\n" + "=".repeat(70));
+    console.log(">>> DEMONSTRAÇÃO DE ETAPA 1: SISTEMA DE ARQUIVOS <<<");
+    console.log("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva");
+    console.log("=".repeat(70) + "\n");
+
+    fs.logout();
+    console.log("> mkdir /sistema");
+    if (!fs.resolveNode('/sistema')) fs.mkdir("/sistema");
+    if (!fs.resolveNode('/sistema/logs')) {
+        console.log("> mkdir /sistema/logs");
+        fs.mkdir("/sistema/logs");
+    }
+    if (!fs.resolveNode('/sistema/logs/app.log')) {
+        console.log("> create /sistema/logs/app.log --size 10KB");
+        fs.createFile("/sistema/logs/app.log", 10 * 1024);
+    } else {
+        fs.updateFile("/sistema/logs/app.log", 10 * 1024);
+    }
+
+    console.log("\n[Exemplo 1.1 — Exibição da Árvore Hierárquica]:");
+    console.log(fs.getTreeString());
+
+    console.log("\n[Exemplo 1.2 — Alocação Indexada e Análise de Fragmentação]:");
+    console.log(fs.getDiskStatusString(true));
+}
+
 function runStage2Demo(fs) {
     console.log("\n" + "=".repeat(70));
     console.log(">>> DEMONSTRAÇÃO DE ETAPA 2: ENTRADA/SAÍDA & ARMAZENAMENTO <<<");
@@ -3209,484 +3238,792 @@ function parseWriteCmd(line) {
     return { path, content, size, tracks };
 }
 
+const USE_ANSI_JS = Boolean(process.stdout && process.stdout.isTTY);
+const ANSI_JS = {
+    RESET: USE_ANSI_JS ? '\x1b[0m' : '',
+    BOLD: USE_ANSI_JS ? '\x1b[1m' : '',
+    CYAN: USE_ANSI_JS ? '\x1b[96m' : '',
+    GREEN: USE_ANSI_JS ? '\x1b[92m' : '',
+    YELLOW: USE_ANSI_JS ? '\x1b[93m' : '',
+    RED: USE_ANSI_JS ? '\x1b[91m' : ''
+};
+
+function colorizeOSOutput(text) {
+    if (!USE_ANSI_JS || !text) return String(text);
+    return String(text).split('\n').map(line => {
+        const st = line.trim();
+        if (['[OK', '[HIT]', 'CONCLUÍDO!', 'SUCESSO', 'Autenticado com sucesso'].some(k => line.includes(k))) {
+            return `${ANSI_JS.GREEN}${line}${ANSI_JS.RESET}`;
+        }
+        if (['[NEGADO]', '[PAGE FAULT', '[ALERTA]', 'Falha forçada', '[ERRO]'].some(k => line.includes(k))) {
+            return `${ANSI_JS.RED}${ANSI_JS.BOLD}${line}${ANSI_JS.RESET}`;
+        }
+        if (['LACUNA', 'SYSCALL', 'Fragmentação Interna', 'Quantum'].some(k => line.includes(k))) {
+            return `${ANSI_JS.YELLOW}${line}${ANSI_JS.RESET}`;
+        }
+        if ((st.startsWith('---') || st.startsWith('===') || st.startsWith('[')) && st.length > 2) {
+            return `${ANSI_JS.CYAN}${line}${ANSI_JS.RESET}`;
+        }
+        return line;
+    }).join('\n');
+}
+
+function osPrint(text) {
+    console.log(colorizeOSOutput(text));
+}
+
+function tokenizeCLI(rawLine) {
+    const regex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
+    const parts = [];
+    let m;
+    while ((m = regex.exec(rawLine)) !== null) {
+        parts.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[0]));
+    }
+    return parts;
+}
+
+function printKernelBoot() {
+    if (USE_ANSI_JS && process.stdin && process.stdin.isTTY) {
+        process.stdout.write('\x1b[2J\x1b[H');
+    }
+    const msgs = [
+        "[  0.0000] ModularOS Kernel v5.0-x64 SMP (Node.js Runtime) iniciando...",
+        "[  0.0124] VFS/Disk: Montando raiz '/' (16 blocos físicos de 4 KB)...",
+        "[  0.0289] E/S & RAID: Carregando SSTF/SCAN, RAID 5 (XOR) e SSD FTL...",
+        "[  0.0415] Segurança: UserManager (SHA-256 + Salt), Matriz ACL e Antivírus...",
+        "[  0.0602] Memória & CPU: RAM Reservada 4 MB + Paginação LRU + Priority_RR..."
+    ];
+    for (const msg of msgs) {
+        if (USE_ANSI_JS) {
+            console.log(`${ANSI_JS.GREEN}${msg}${ANSI_JS.RESET} ${ANSI_JS.GREEN}${ANSI_JS.BOLD}[  OK  ]${ANSI_JS.RESET}`);
+        } else {
+            console.log(`${msg} [  OK  ]`);
+        }
+    }
+    console.log();
+}
+
+function getOSDashboard(fs) {
+    const u = fs.currentUser;
+    const usedBlocks = fs.disk.blocks.filter(b => b.type !== 'FREE').length;
+    const resFree = fs.memoryManager.reservedSegments.filter(s => s.isFree).reduce((a, b) => a + b.sizeKb, 0);
+    const resUsed = fs.memoryManager.totalReservedKb - resFree;
+    const occFrames = fs.memoryManager.frames.filter(f => !f.isFree).length;
+    const ssdPE = fs.ssd.blocks.reduce((a, b) => a + b.eraseCount, 0);
+
+    const rst = ANSI_JS.RESET;
+    const bld = ANSI_JS.BOLD;
+    const cyn = ANSI_JS.CYAN;
+    const mcol = u.mode === 'MODO_KERNEL' ? ANSI_JS.GREEN : ANSI_JS.YELLOW;
+
+    return [
+        `${cyn}+======================================================================+${rst}`,
+        `${cyn}|${rst}  ${bld}ModularOS v5.0 — Terminal Interativo do Sistema Operacional${rst}         ${cyn}|${rst}`,
+        `${cyn}|${rst}  Disciplina: Sistemas Operacionais • Prof. Douglas Veras e Silva     ${cyn}|${rst}`,
+        `${cyn}+----------------------------------------------------------------------+${rst}`,
+        `  Usuário/Modo : ${u.username}:${u.group}  [${mcol}${u.mode}${rst}]`,
+        `  Disco & VFS  : ${usedBlocks}/${fs.disk.totalBlocks} blocos usados (${fs.strategy}) | Diretório: ${fs.pwd()}`,
+        `  E/S & RAID   : ${fs.raid.level} (${fs.raid.numDisks} discos) | SSD Ciclos P/E: ${ssdPE} | Cabeça HDD: ${fs.diskScheduler.head}`,
+        `  Memória RAM  : Reservada ${resUsed}/${fs.memoryManager.totalReservedKb} KB | Molduras Dinâmicas: ${occFrames}/${fs.memoryManager.numFrames} (${fs.memoryManager.pageReplacementAlgo})`,
+        `${cyn}+----------------------------------------------------------------------+${rst}`,
+        `  Modo Guiado (Aula): [1] Etapa 1  [2] Etapa 2  [3] Etapa 3`,
+        `                      [4] Etapa 4  [5] Etapa 5  [0] Demo Completa`,
+        `  Comandos do SO    : [t] 23 Testes | ps | mem | sysinfo | clear | help | exit`,
+        `${cyn}+======================================================================+${rst}`
+    ].join('\n');
+}
+
+function getPSTable(fs) {
+    const procs = Object.values(fs.memoryManager.processes);
+    const lines = [
+        "=== TABELA DE PROCESSOS DO KERNEL (ps) ===",
+        `${'PID'.padEnd(6)} | ${'Nome'.padEnd(20)} | ${'Tipo'.padEnd(9)} | ${'Prio'.padEnd(5)} | ${'Burst'.padEnd(7)} | ${'Estado'.padEnd(11)} | Alocação`,
+        "-".repeat(86),
+        `${'0'.padEnd(6)} | ${'Núcleo Base do SO'.padEnd(20)} | ${'kernel'.padEnd(9)} | ${'0'.padEnd(5)} | ${'---'.padEnd(7)} | ${'EXECUTANDO'.padEnd(11)} | [0.0 MB - 1.0 MB] (1024 KB)`
+    ];
+    if (procs.length === 0) {
+        lines.push("-".repeat(86));
+        lines.push("(Apenas Núcleo Base do SO ativo. Crie processos na Etapa 4 ou 5 para listá-los.)");
+        return lines.join('\n');
+    }
+    for (const p of procs) {
+        let alloc;
+        if (p.processType === 'critical') {
+            alloc = `[${(p.startKb / 1024).toFixed(1)} MB - ${(p.endKb / 1024).toFixed(1)} MB] (${p.endKb - p.startKb} KB)`;
+        } else {
+            const loaded = Object.values(p.pages).filter(pg => pg.present).length;
+            alloc = `${p.numPages} Págs Lógicas (${loaded} na RAM)`;
+        }
+        const burstS = p.burstMs ? `${p.burstMs}ms` : '---';
+        lines.push(`${String(p.pid).padEnd(6)} | ${p.name.padEnd(20)} | ${p.processType.padEnd(9)} | ${String(p.priority).padEnd(5)} | ${burstS.padEnd(7)} | ${p.state.padEnd(11)} | ${alloc}`);
+    }
+    lines.push("-".repeat(86));
+    return lines.join('\n');
+}
+
+function formatOSPrompt(fs) {
+    const u = fs.currentUser;
+    const pwd = fs.pwd();
+    if (u.mode === 'MODO_KERNEL') {
+        if (USE_ANSI_JS) {
+            return `${ANSI_JS.GREEN}${ANSI_JS.BOLD}${u.username}@modular-os${ANSI_JS.RESET}:${ANSI_JS.CYAN}${pwd}${ANSI_JS.RESET} ${ANSI_JS.GREEN}[KERNEL]#${ANSI_JS.RESET} `;
+        }
+        return `${u.username}@modular-os:${pwd} [KERNEL]# `;
+    }
+    if (USE_ANSI_JS) {
+        return `${ANSI_JS.YELLOW}${ANSI_JS.BOLD}${u.username}@modular-os${ANSI_JS.RESET}:${ANSI_JS.CYAN}${pwd}${ANSI_JS.RESET} ${ANSI_JS.YELLOW}[USUARIO]$ ${ANSI_JS.RESET}`;
+    }
+    return `${u.username}@modular-os:${pwd} [USUARIO]$ `;
+}
+
+function getCLIBanner() {
+    return `
+======================================================================
+  ModularOS v5.0 — COMANDOS DO SISTEMA OPERACIONAL (ETAPAS 1 A 5)
+  Sistemas Operacionais - Prof. Douglas Veras e Silva (Node.js)
+======================================================================
+Atalhos de Execução Guiada Passo a Passo:
+  1..5    - Executa passo a passo a Etapa escolhida (ENTER avança, 'q' sai)
+  0       - Demonstração completa (Etapas 1 a 5)
+  t       - Executa as 23 suítes de testes automatizados ao vivo
+  sysinfo - Painel de hardware | ps - Processos | clear - Limpa tela
+
+Comandos das ETAPAS 1..5:
+  Etapa 1: mkdir, create, read_file, update, rm, cd, pwd, ls, tree, fs_status, strategy, compact
+  Etapa 2: write_file, disk_schedule, raid_status, raid_config, raid_fail, raid_recover, ssd_status, ssd_write
+  Etapa 3: login, logout, whoami, chmod, chown, encrypt_file, decrypt_file, antivirus_scan, tamper_block, infect_file, useradd, groupadd, users, audit_log
+  Etapa 4: create_process, terminate_process, translate_address, execute_step, memory_status, memory_compact
+  Etapa 5: run_simulation, simulate_concurrency, schedule, demo, demo1..demo5, help, exit
+======================================================================
+`;
+}
+
+function buildGuidedSteps(fs, stageNum) {
+    fs.logout();
+    if (stageNum === 1) {
+        if (fs.resolveNode('/projetos')) fs.delete('/projetos');
+        return [
+            "mkdir /projetos",
+            "create /projetos/dados.bin --size 10KB",
+            "tree",
+            "fs_status --details"
+        ];
+    } else if (stageNum === 2) {
+        if (fs.resolveNode('/dados')) fs.delete('/dados');
+        fs.diskScheduler.head = 53;
+        fs.raid.setLevel('RAID 5', 3);
+        return [
+            "disk_schedule [98,183,37,122,14] --head 53 --algo sstf",
+            "mkdir /dados",
+            "write_file /dados/planilha.csv --size 8KB",
+            "ssd_write /dados/cache.bin 4"
+        ];
+    } else if (stageNum === 3) {
+        if (fs.resolveNode('/home/carlos/segredo.txt')) fs.delete('/home/carlos/segredo.txt');
+        if (fs.resolveNode('/sistema/logs/app.log')) fs.delete('/sistema/logs/app.log');
+        fs.initStage3SampleFiles();
+        return [
+            "login --user carlos --password senha123",
+            "whoami",
+            "read_file /sistema/config.sys",
+            "logout",
+            'encrypt_file /home/carlos/segredo.txt --key "MinhaChave123"',
+            "antivirus_scan /"
+        ];
+    } else if (stageNum === 4) {
+        fs.initStage4SampleEnvironment();
+        return [
+            'create_process --name "Kernel_DiskDriver" --size 512KB --type critical',
+            'create_process --name "Kernel_NetDriver" --size 1024KB --type critical',
+            'create_process --name "Kernel_CryptoEngine" --size 512KB --type critical',
+            'terminate_process --name "Kernel_NetDriver"',
+            "memory_status --reserved",
+            "memory_compact --reserved",
+            'create_process --name "App_Navegador" --size 10KB --type normal',
+            "translate_address --process App_Navegador --page 1",
+            'execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"'
+        ];
+    } else if (stageNum === 5) {
+        fs.initStage5SampleEnvironment();
+        return [
+            'create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"',
+            'create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"',
+            "run_simulation --process App_Web --steps 3",
+            "simulate_concurrency",
+            "schedule --algorithm Priority_RR --quantum 2ms"
+        ];
+    }
+    return [];
+}
+
+function applyGuidedHook(fs, stageNum, cmdStr) {
+    if (stageNum === 3 && cmdStr.startsWith("antivirus_scan")) {
+        const appLog = fs.resolveNode("/sistema/logs/app.log");
+        if (appLog && appLog.dataBlocks.length > 0) {
+            fs.disk.blocks[appLog.dataBlocks[0]].rawData = "MODIFICACAO_DIRETA_NO_BLOCO_SEM_PASSAR_PELO_FS";
+        }
+    } else if (stageNum === 4 && cmdStr.startsWith("translate_address")) {
+        const f88 = fs.memoryManager.frames[88];
+        f88.isFree = false;
+        f88.ownerPid = 102;
+        f88.ownerName = "App_Anterior";
+        f88.logicalPage = 0;
+        f88.lastAccessedMs = 45;
+        const pNav = fs.memoryManager.processes["App_Navegador"];
+        if (pNav && pNav.pages[1]) {
+            pNav.pages[1].present = true;
+            pNav.pages[1].frameId = 12;
+            const f12 = fs.memoryManager.frames[12];
+            f12.isFree = false;
+            f12.ownerPid = pNav.pid;
+            f12.ownerName = pNav.name;
+            f12.logicalPage = 1;
+            f12.lastAccessedMs = 5;
+            fs.memoryManager.activeFrameIds = [12, 88];
+        }
+    }
+}
+
 function startCLI() {
     const fs = new FileSystem();
+    fs.initStage3SampleFiles();
+    let pendingSteps = [];
+    let activeStage = 0;
+    let totalSteps = 0;
+
+    printKernelBoot();
+    console.log(getOSDashboard(fs));
+
     const rl = readline.createInterface({
         input: process.stdin,
         output: process.stdout,
-        prompt: `simulador:${fs.pwd()}> `
+        prompt: formatOSPrompt(fs)
     });
 
-    console.log(`
-======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA, MEMÓRIA & PROCESSOS (ETAPAS 1 A 5)
-  Sistemas Operacionais - Prof. Douglas Veras e Silva (Node.js)
-======================================================================
-Comandos da ETAPA 1:
-  mkdir, create, read, update, rm, cd, pwd, ls, tree, fs_status, strategy, compact
+    function runSingleLine(raw) {
+        if (raw.startsWith('write_file')) {
+            const parsed = parseWriteCmd(raw);
+            if (!parsed.path) {
+                osPrint("Uso: write_file <caminho> [\"conteudo\"] [--size <tam>] [trilhas]");
+            } else {
+                osPrint(fs.writeFile(parsed.path, parsed.content, parsed.size, parsed.tracks, true));
+            }
+            return;
+        }
 
-Comandos da ETAPA 2:
-  write_file <caminho> ["texto"] [--size <tam>] [trilhas]
-  disk_schedule [trilhas] [--head N] [--algo sstf|scan|c-scan|fcfs]
-  raid_status, raid_config <raid0|raid1|raid4|raid5> [num_discos]
-  raid_fail <id>, raid_recover <id>
-  ssd_status, ssd_write <caminho> [paginas]
-  demo (Etapas 1+2+3+4+5), demo2 (Etapa 2), demo3 (Etapa 3), demo4 (Etapa 4), demo5 (Etapa 5)
+        const parts = tokenizeCLI(raw);
+        if (parts.length === 0) return;
+        const cmd = parts[0].toLowerCase();
+        const args = parts.slice(1);
 
-Comandos da ETAPA 3 (Segurança e Proteção):
-  login --user <usuario> [--password <senha>]
-  logout, whoami, users, audit_log
-  useradd <usuario> [--group <grp>] [--password <senha>]
-  groupadd <grupo>
-  chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)
-  chown <usuario>[:<grupo>] <caminho>
-  encrypt_file <caminho> --key <chave>
-  decrypt_file <caminho> --key <chave>
-  antivirus_scan [caminho]
-  tamper_block <bloco_id> [novo_conteudo]
-  infect_file <caminho> [assinatura]
-
-Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
-  create_process --name <nome> --size <tam> --type <critical|normal>
-  terminate_process --name <nome>
-  translate_address --process <nome> --page <n>
-  execute_step --process <nome> --instruction <instrucao>
-  memory_status [--reserved|--virtual]
-  memory_compact [--reserved]
-
-Comandos da ETAPA 5 (Processos, Concorrência e Escalonamento):
-  create_process --name <nome> [--burst <N>ms] [--priority <1|2>] [--syscall <spec>]
-  run_simulation --process <nome> [--steps <N>]
-  simulate_concurrency
-  schedule [--algorithm Priority_RR] [--quantum <N>ms]
-======================================================================
-`);
+        switch (cmd) {
+            case 'help':
+                console.log(getCLIBanner());
+                break;
+            case 'clear':
+            case 'cls':
+                if (USE_ANSI_JS) process.stdout.write('\x1b[2J\x1b[H');
+                console.log(getOSDashboard(fs));
+                break;
+            case 'sysinfo':
+            case 'neofetch':
+            case 'painel':
+                console.log(getOSDashboard(fs));
+                break;
+            case 'ps':
+            case 'procs':
+            case 'tasklist':
+                osPrint(getPSTable(fs));
+                break;
+            case 't':
+            case 'testes':
+            case 'self_test': {
+                const testPath = path.join(__dirname, 'test_all.js');
+                try {
+                    execFileSync(process.execPath, [testPath], { stdio: 'inherit' });
+                } catch (_) {}
+                break;
+            }
+            case '0':
+                runFullDemo(fs);
+                break;
+            case 'demo':
+                runFullDemo(fs);
+                break;
+            case 'demo1':
+                runStage1Demo(fs);
+                break;
+            case 'demo2':
+                runStage2Demo(fs);
+                break;
+            case 'demo3':
+                runStage3Demo(fs);
+                break;
+            case 'demo4':
+                runStage4Demo(fs);
+                break;
+            case 'demo5':
+                runStage5Demo(fs);
+                break;
+            case 'create_process':
+            case 'create_proc': {
+                let name = null;
+                let size = 0;
+                let ptype = 'normal';
+                let burst = 0;
+                let priority = 1;
+                let syscall = null;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--name' && i + 1 < args.length) name = args[++i];
+                    else if (args[i].startsWith('--name=')) name = args[i].split('=')[1];
+                    else if (args[i] === '--size' && i + 1 < args.length) size = parseSize(args[++i]);
+                    else if (args[i].startsWith('--size=')) size = parseSize(args[i].split('=')[1]);
+                    else if (args[i] === '--type' && i + 1 < args.length) ptype = args[++i];
+                    else if (args[i].startsWith('--type=')) ptype = args[i].split('=')[1];
+                    else if (args[i] === '--burst' && i + 1 < args.length) {
+                        burst = parseInt(args[++i].replace(/[^0-9]/g, ''), 10) || 0;
+                    } else if (args[i].startsWith('--burst=')) {
+                        burst = parseInt(args[i].split('=')[1].replace(/[^0-9]/g, ''), 10) || 0;
+                    } else if (args[i] === '--priority' && i + 1 < args.length) {
+                        priority = parseInt(args[++i], 10) || 1;
+                    } else if (args[i].startsWith('--priority=')) {
+                        priority = parseInt(args[i].split('=')[1], 10) || 1;
+                    } else if (args[i] === '--syscall' && i + 1 < args.length) {
+                        syscall = args[++i];
+                    } else if (args[i].startsWith('--syscall=')) {
+                        syscall = args[i].split('=')[1];
+                    } else if (!args[i].startsWith('-')) {
+                        if (!name) name = args[i];
+                        else if (size === 0) size = parseSize(args[i]);
+                        else ptype = args[i];
+                    }
+                }
+                if (burst > 0 && size <= 0) size = 10 * 1024;
+                if (!name || size <= 0) {
+                    osPrint("Uso: create_process --name <nome> [--size <tam>] [--type <critical|normal>] [--burst <N>ms] [--priority <1|2>] [--syscall <spec>]");
+                    break;
+                }
+                osPrint(fs.createProcess(name, size, ptype, burst, priority, syscall));
+                break;
+            }
+            case 'terminate_process':
+            case 'kill_process':
+            case 'kill_proc': {
+                let name = null;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--name' && i + 1 < args.length) name = args[++i];
+                    else if (args[i].startsWith('--name=')) name = args[i].split('=')[1];
+                    else if (!args[i].startsWith('-')) name = args[i];
+                }
+                if (!name) {
+                    osPrint("Uso: terminate_process --name <nome>");
+                    break;
+                }
+                osPrint(fs.terminateProcess(name));
+                break;
+            }
+            case 'translate_address':
+            case 'translate': {
+                let proc = null;
+                let page = null;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
+                    else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
+                    else if (args[i] === '--page' && i + 1 < args.length) page = parseInt(args[++i], 10);
+                    else if (args[i].startsWith('--page=')) page = parseInt(args[i].split('=')[1], 10);
+                    else if (!args[i].startsWith('-')) {
+                        if (!proc) proc = args[i];
+                        else if (page === null && /^\d+$/.test(args[i])) page = parseInt(args[i], 10);
+                    }
+                }
+                if (!proc || page === null || isNaN(page)) {
+                    osPrint("Uso: translate_address --process <nome> --page <n>");
+                    break;
+                }
+                osPrint(fs.translateAddress(proc, page));
+                break;
+            }
+            case 'execute_step':
+            case 'step': {
+                let proc = null;
+                let instr = "LOAD_DATA";
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
+                    else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
+                    else if (args[i] === '--instruction' && i + 1 < args.length) instr = args[++i];
+                    else if (args[i].startsWith('--instruction=')) instr = args[i].split('=')[1];
+                    else if (!args[i].startsWith('-')) {
+                        if (!proc) proc = args[i];
+                        else instr = args[i];
+                    }
+                }
+                if (!proc) {
+                    osPrint("Uso: execute_step --process <nome> --instruction <instrucao>");
+                    break;
+                }
+                osPrint(fs.executeStep(proc, instr));
+                break;
+            }
+            case 'memory_status':
+            case 'mem_status':
+            case 'mem': {
+                const area = args[0] || null;
+                osPrint(fs.memoryStatus(area));
+                break;
+            }
+            case 'memory_compact':
+            case 'mem_compact': {
+                const area = args[0] || 'reserved';
+                osPrint(fs.memoryCompact(area));
+                break;
+            }
+            case 'run_simulation':
+            case 'simulate': {
+                let proc = "App_Web";
+                let steps = 3;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
+                    else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
+                    else if (args[i] === '--steps' && i + 1 < args.length) steps = parseInt(args[++i], 10) || 3;
+                    else if (args[i].startsWith('--steps=')) steps = parseInt(args[i].split('=')[1], 10) || 3;
+                    else if (!args[i].startsWith('-')) {
+                        if (args[i] && isNaN(parseInt(args[i], 10))) proc = args[i];
+                        else steps = parseInt(args[i], 10) || 3;
+                    }
+                }
+                osPrint(fs.runSimulation(proc, steps));
+                break;
+            }
+            case 'simulate_concurrency':
+            case 'concurrency': {
+                osPrint(fs.simulateConcurrency());
+                break;
+            }
+            case 'schedule': {
+                let algo = "Priority_RR";
+                let quantum = 2;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--algorithm' && i + 1 < args.length) algo = args[++i];
+                    else if (args[i].startsWith('--algorithm=')) algo = args[i].split('=')[1];
+                    else if (args[i] === '--quantum' && i + 1 < args.length) {
+                        quantum = parseInt(args[++i].replace(/[^0-9]/g, ''), 10) || 2;
+                    } else if (args[i].startsWith('--quantum=')) {
+                        quantum = parseInt(args[i].split('=')[1].replace(/[^0-9]/g, ''), 10) || 2;
+                    }
+                }
+                osPrint(fs.schedule(algo, quantum));
+                break;
+            }
+            case 'login': {
+                let userArg = null;
+                let passArg = null;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--user' && i + 1 < args.length) userArg = args[++i];
+                    else if (args[i].startsWith('--user=')) userArg = args[i].split('=')[1];
+                    else if (args[i] === '--password' && i + 1 < args.length) passArg = args[++i];
+                    else if (args[i].startsWith('--password=')) passArg = args[i].split('=')[1];
+                    else if (!args[i].startsWith('-')) {
+                        if (!userArg) userArg = args[i];
+                        else if (!passArg) passArg = args[i];
+                    }
+                }
+                if (!userArg) {
+                    osPrint("Uso: login --user <usuario> [--password <senha>]");
+                    break;
+                }
+                if (!passArg) {
+                    passArg = 'senha123';
+                }
+                const authRes = fs.login(userArg, passArg);
+                osPrint(authRes);
+                break;
+            }
+            case 'logout':
+                osPrint(fs.logout());
+                break;
+            case 'whoami':
+                osPrint(fs.whoami());
+                break;
+            case 'users':
+                osPrint(fs.getUsersStatusString());
+                break;
+            case 'audit_log':
+            case 'audit':
+                osPrint(fs.getAuditLogString());
+                break;
+            case 'chmod':
+                if (args.length < 2) {
+                    osPrint("Uso: chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)");
+                } else {
+                    osPrint(fs.chmod(args[1], args[0]));
+                }
+                break;
+            case 'chown':
+                if (args.length < 2) {
+                    osPrint("Uso: chown <usuario>[:<grupo>] <caminho>");
+                } else {
+                    let owner = args[0];
+                    let grp = null;
+                    if (owner.includes(':')) {
+                        const sp = owner.split(':');
+                        owner = sp[0];
+                        grp = sp[1];
+                    }
+                    osPrint(fs.chown(args[1], owner, grp));
+                }
+                break;
+            case 'useradd': {
+                if (args.length === 0) {
+                    osPrint("Uso: useradd <usuario> [--group <grupo>] [--password <senha>]");
+                    break;
+                }
+                const usr = args[0];
+                let grp = 'users';
+                let pwd = '123';
+                for (let i = 1; i < args.length; i++) {
+                    if (args[i] === '--group' && i + 1 < args.length) grp = args[++i];
+                    else if (args[i] === '--password' && i + 1 < args.length) pwd = args[++i];
+                }
+                osPrint(fs.useradd(usr, pwd, grp));
+                break;
+            }
+            case 'groupadd':
+                if (args.length === 0) osPrint("Uso: groupadd <grupo>");
+                else osPrint(fs.groupadd(args[0]));
+                break;
+            case 'encrypt_file': {
+                let path = null;
+                let key = null;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--key' && i + 1 < args.length) key = args[++i];
+                    else if (args[i].startsWith('--key=')) key = args[i].split('=')[1];
+                    else if (!args[i].startsWith('-')) {
+                        if (!path) path = args[i];
+                        else if (!key) key = args[i];
+                    }
+                }
+                if (!path || !key) {
+                    osPrint("Uso: encrypt_file <caminho> --key <chave>");
+                } else {
+                    osPrint(fs.encryptFile(path, key));
+                }
+                break;
+            }
+            case 'decrypt_file': {
+                let path = null;
+                let key = null;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--key' && i + 1 < args.length) key = args[++i];
+                    else if (args[i].startsWith('--key=')) key = args[i].split('=')[1];
+                    else if (!args[i].startsWith('-')) {
+                        if (!path) path = args[i];
+                        else if (!key) key = args[i];
+                    }
+                }
+                if (!path || !key) {
+                    osPrint("Uso: decrypt_file <caminho> --key <chave>");
+                } else {
+                    osPrint(fs.decryptFile(path, key));
+                }
+                break;
+            }
+            case 'antivirus_scan':
+            case 'scan':
+                osPrint(fs.antivirusScan(args[0] || '/'));
+                break;
+            case 'tamper_block':
+                if (args.length === 0) osPrint("Uso: tamper_block <bloco_id> [novo_conteudo]");
+                else osPrint(fs.tamperBlock(parseInt(args[0], 10), args[1] || "DADO_ADULTERADO_DIRETAMENTE"));
+                break;
+            case 'infect_file':
+                if (args.length === 0) osPrint("Uso: infect_file <caminho> [assinatura]");
+                else osPrint(fs.infectFile(args[0], args[1] || 'TROJAN_PAYLOAD'));
+                break;
+            case 'disk_schedule': {
+                let tracks = [98, 183, 37, 122, 14];
+                let head = fs.diskScheduler.head;
+                let algo = fs.diskScheduler.defaultAlgo;
+                for (let i = 0; i < args.length; i++) {
+                    if (args[i] === '--head' && i + 1 < args.length) head = parseInt(args[++i], 10);
+                    else if (args[i] === '--algo' && i + 1 < args.length) algo = args[++i].toUpperCase();
+                    else if (!args[i].startsWith('-')) {
+                        tracks = args[i].replace(/[\[\]]/g, '').split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
+                    }
+                }
+                const res = fs.diskScheduler.schedule(tracks, head, algo);
+                osPrint(DiskScheduler.formatOutput(res));
+                break;
+            }
+            case 'raid_status':
+                osPrint(fs.raid.getStatusString());
+                break;
+            case 'raid_config':
+                if (args.length === 0) osPrint(`Uso: raid_config <raid0|raid1|raid4|raid5> [num_discos] (Atual: ${fs.raid.level})`);
+                else {
+                    fs.requireKernelMode('raid_config');
+                    fs.raid.setLevel(args[0], args[1] ? parseInt(args[1], 10) : null);
+                    osPrint(`Arranjo RAID configurado para: ${fs.raid.level} com ${fs.raid.numDisks} discos.`);
+                }
+                break;
+            case 'raid_fail':
+                fs.requireKernelMode('raid_fail');
+                osPrint(fs.raid.failDisk(parseInt(args[0], 10)));
+                break;
+            case 'raid_recover':
+                fs.requireKernelMode('raid_recover');
+                osPrint(fs.raid.recoverDisk(parseInt(args[0], 10)));
+                break;
+            case 'ssd_status':
+                osPrint(fs.ssd.getStatusString());
+                break;
+            case 'ssd_write': {
+                const p = args[0] || '/dados/teste.bin';
+                const nPages = args[1] ? parseInt(args[1], 10) : 4;
+                fs.ssd.writePages(p, nPages);
+                osPrint(`${nPages} páginas gravadas em SSD para '${p}'.`);
+                break;
+            }
+            case 'mkdir':
+                fs.mkdir(args[0]);
+                osPrint(`Diretório criado: ${args[0]}`);
+                break;
+            case 'create': {
+                let sz = 0;
+                for (let i = 1; i < args.length; i++) {
+                    if (args[i] === '--size') sz = parseSize(args[++i]);
+                }
+                const c = fs.createFile(args[0], sz);
+                osPrint(`Arquivo '${c.getFullPath()}' criado (${formatSize(c.size)}).`);
+                break;
+            }
+            case 'read_file':
+            case 'read':
+            case 'cat': {
+                const r = fs.readFile(args[0]);
+                osPrint(`--- [ARQUIVO: ${r.path}] ---\nProprietário: ${r.owner}:${r.group} (${r.permissions} / ${r.permissionsOctal})\nTamanho: ${formatSize(r.size)}\nBlocos: ${r.dataBlocks.join(', ')}\nConteúdo: ${r.content}`);
+                break;
+            }
+            case 'update': {
+                let uSz = 0;
+                for (let i = 1; i < args.length; i++) {
+                    if (args[i] === '--size') uSz = parseSize(args[++i]);
+                }
+                fs.updateFile(args[0], uSz);
+                osPrint(`Arquivo '${args[0]}' atualizado para ${formatSize(uSz)}.`);
+                break;
+            }
+            case 'rm':
+                fs.delete(args[0]);
+                osPrint(`Item '${args[0]}' removido.`);
+                break;
+            case 'cd':
+                osPrint(`Diretório atual: ${fs.cd(args[0] || '/')}`);
+                break;
+            case 'pwd':
+                osPrint(fs.pwd());
+                break;
+            case 'ls':
+                fs.list(args[0] || '').forEach(it => {
+                    osPrint(`  ${it.isDir ? '<DIR>' : '<ARQ>'} ${it.name.padEnd(20)} ${it.formattedSize}`);
+                });
+                break;
+            case 'tree':
+                osPrint(fs.getTreeString());
+                break;
+            case 'fs_status':
+                osPrint(fs.getDiskStatusString(true));
+                break;
+            case 'strategy':
+                osPrint(args[0] ? fs.setStrategy(args[0]) : `Estratégia atual: ${fs.strategy}`);
+                break;
+            case 'compact':
+                osPrint(fs.compactDisk());
+                break;
+            case 'exit':
+            case 'quit':
+                osPrint("Desligando ModularOS v5.0 com segurança... [OK]");
+                process.exit(0);
+                break;
+            default:
+                osPrint(`Comando desconhecido: '${cmd}'.`);
+                break;
+        }
+    }
 
     rl.prompt();
 
+    function executeNextGuidedStep() {
+        const stepIndex = totalSteps - pendingSteps.length + 1;
+        const nextCmd = pendingSteps.shift();
+        applyGuidedHook(fs, activeStage, nextCmd);
+        console.log(`${formatOSPrompt(fs)}${nextCmd}`);
+        try {
+            runSingleLine(nextCmd);
+        } catch (e) {
+            osPrint(`[ERRO]: ${e.message}`);
+        }
+        if (pendingSteps.length > 0) {
+            rl.setPrompt(`\n[Etapa ${activeStage} • Passo ${stepIndex}/${totalSteps} concluído | ENTER = Próximo comando | 'q' = Voltar ao Shell]: `);
+        } else {
+            osPrint(`\n[OK] Etapa ${activeStage} finalizada com sucesso!\n`);
+            activeStage = 0;
+            totalSteps = 0;
+            rl.setPrompt(formatOSPrompt(fs));
+        }
+    }
+
     rl.on('line', (line) => {
         const raw = line.trim();
+
+        if (pendingSteps.length > 0) {
+            if (raw.toLowerCase() === 'q') {
+                pendingSteps = [];
+                activeStage = 0;
+                totalSteps = 0;
+                console.log("Retornando ao shell principal...\n");
+                rl.setPrompt(formatOSPrompt(fs));
+                rl.prompt();
+                return;
+            }
+            executeNextGuidedStep();
+            rl.prompt();
+            return;
+        }
+
         if (!raw) {
             rl.prompt();
             return;
         }
 
-        try {
-            if (raw.startsWith('write_file')) {
-                const parsed = parseWriteCmd(raw);
-                if (!parsed.path) {
-                    console.log("Uso: write_file <caminho> [\"conteudo\"] [--size <tam>] [trilhas]");
-                } else {
-                    console.log(fs.writeFile(parsed.path, parsed.content, parsed.size, parsed.tracks, true));
-                }
-            } else {
-                const parts = raw.split(/\s+/);
-                const cmd = parts[0].toLowerCase();
-                const args = parts.slice(1);
-
-                switch (cmd) {
-                    case 'demo':
-                        runFullDemo(fs);
-                        break;
-                    case 'demo2':
-                        runStage2Demo(fs);
-                        break;
-                    case 'demo3':
-                        runStage3Demo(fs);
-                        break;
-                    case 'demo4':
-                        runStage4Demo(fs);
-                        break;
-                    case 'demo5':
-                        runStage5Demo(fs);
-                        break;
-                    case 'create_process':
-                    case 'create_proc': {
-                        let name = null;
-                        let size = 0;
-                        let ptype = 'normal';
-                        let burst = 0;
-                        let priority = 1;
-                        let syscall = null;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--name' && i + 1 < args.length) name = args[++i];
-                            else if (args[i].startsWith('--name=')) name = args[i].split('=')[1];
-                            else if (args[i] === '--size' && i + 1 < args.length) size = parseSize(args[++i]);
-                            else if (args[i].startsWith('--size=')) size = parseSize(args[i].split('=')[1]);
-                            else if (args[i] === '--type' && i + 1 < args.length) ptype = args[++i];
-                            else if (args[i].startsWith('--type=')) ptype = args[i].split('=')[1];
-                            else if (args[i] === '--burst' && i + 1 < args.length) {
-                                burst = parseInt(args[++i].replace(/[^0-9]/g, ''), 10) || 0;
-                            } else if (args[i].startsWith('--burst=')) {
-                                burst = parseInt(args[i].split('=')[1].replace(/[^0-9]/g, ''), 10) || 0;
-                            } else if (args[i] === '--priority' && i + 1 < args.length) {
-                                priority = parseInt(args[++i], 10) || 1;
-                            } else if (args[i].startsWith('--priority=')) {
-                                priority = parseInt(args[i].split('=')[1], 10) || 1;
-                            } else if (args[i] === '--syscall' && i + 1 < args.length) {
-                                syscall = args[++i];
-                            } else if (args[i].startsWith('--syscall=')) {
-                                syscall = args[i].split('=')[1];
-                            } else if (!args[i].startsWith('-')) {
-                                if (!name) name = args[i];
-                                else if (size === 0) size = parseSize(args[i]);
-                                else ptype = args[i];
-                            }
-                        }
-                        if (burst > 0 && size <= 0) size = 10 * 1024;
-                        if (!name || size <= 0) {
-                            console.log("Uso: create_process --name <nome> [--size <tam>] [--type <critical|normal>] [--burst <N>ms] [--priority <1|2>] [--syscall <spec>]");
-                            break;
-                        }
-                        console.log(fs.createProcess(name, size, ptype, burst, priority, syscall));
-                        break;
-                    }
-                    case 'terminate_process':
-                    case 'kill_process':
-                    case 'kill_proc': {
-                        let name = null;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--name' && i + 1 < args.length) name = args[++i];
-                            else if (args[i].startsWith('--name=')) name = args[i].split('=')[1];
-                            else if (!args[i].startsWith('-')) name = args[i];
-                        }
-                        if (!name) {
-                            console.log("Uso: terminate_process --name <nome>");
-                            break;
-                        }
-                        console.log(fs.terminateProcess(name));
-                        break;
-                    }
-                    case 'translate_address':
-                    case 'translate': {
-                        let proc = null;
-                        let page = null;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
-                            else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
-                            else if (args[i] === '--page' && i + 1 < args.length) page = parseInt(args[++i], 10);
-                            else if (args[i].startsWith('--page=')) page = parseInt(args[i].split('=')[1], 10);
-                            else if (!args[i].startsWith('-')) {
-                                if (!proc) proc = args[i];
-                                else if (page === null && /^\d+$/.test(args[i])) page = parseInt(args[i], 10);
-                            }
-                        }
-                        if (!proc || page === null || isNaN(page)) {
-                            console.log("Uso: translate_address --process <nome> --page <n>");
-                            break;
-                        }
-                        console.log(fs.translateAddress(proc, page));
-                        break;
-                    }
-                    case 'execute_step':
-                    case 'step': {
-                        let proc = null;
-                        let instr = "LOAD_DATA";
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
-                            else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
-                            else if (args[i] === '--instruction' && i + 1 < args.length) instr = args[++i];
-                            else if (args[i].startsWith('--instruction=')) instr = args[i].split('=')[1];
-                            else if (!args[i].startsWith('-')) {
-                                if (!proc) proc = args[i];
-                                else instr = args[i];
-                            }
-                        }
-                        if (!proc) {
-                            console.log("Uso: execute_step --process <nome> --instruction <instrucao>");
-                            break;
-                        }
-                        console.log(fs.executeStep(proc, instr));
-                        break;
-                    }
-                    case 'memory_status':
-                    case 'mem_status':
-                    case 'mem': {
-                        const area = args[0] || null;
-                        console.log(fs.memoryStatus(area));
-                        break;
-                    }
-                    case 'memory_compact':
-                    case 'mem_compact': {
-                        const area = args[0] || 'reserved';
-                        console.log(fs.memoryCompact(area));
-                        break;
-                    }
-                    case 'run_simulation':
-                    case 'simulate': {
-                        let proc = "App_Web";
-                        let steps = 3;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--process' && i + 1 < args.length) proc = args[++i];
-                            else if (args[i].startsWith('--process=')) proc = args[i].split('=')[1];
-                            else if (args[i] === '--steps' && i + 1 < args.length) steps = parseInt(args[++i], 10) || 3;
-                            else if (args[i].startsWith('--steps=')) steps = parseInt(args[i].split('=')[1], 10) || 3;
-                            else if (!args[i].startsWith('-')) {
-                                if (args[i] && isNaN(parseInt(args[i], 10))) proc = args[i];
-                                else steps = parseInt(args[i], 10) || 3;
-                            }
-                        }
-                        console.log(fs.runSimulation(proc, steps));
-                        break;
-                    }
-                    case 'simulate_concurrency':
-                    case 'concurrency': {
-                        console.log(fs.simulateConcurrency());
-                        break;
-                    }
-                    case 'schedule': {
-                        let algo = "Priority_RR";
-                        let quantum = 2;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--algorithm' && i + 1 < args.length) algo = args[++i];
-                            else if (args[i].startsWith('--algorithm=')) algo = args[i].split('=')[1];
-                            else if (args[i] === '--quantum' && i + 1 < args.length) {
-                                quantum = parseInt(args[++i].replace(/[^0-9]/g, ''), 10) || 2;
-                            } else if (args[i].startsWith('--quantum=')) {
-                                quantum = parseInt(args[i].split('=')[1].replace(/[^0-9]/g, ''), 10) || 2;
-                            }
-                        }
-                        console.log(fs.schedule(algo, quantum));
-                        break;
-                    }
-                    case 'login': {
-                        let userArg = null;
-                        let passArg = null;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--user' && i + 1 < args.length) userArg = args[++i];
-                            else if (args[i].startsWith('--user=')) userArg = args[i].split('=')[1];
-                            else if (args[i] === '--password' && i + 1 < args.length) passArg = args[++i];
-                            else if (args[i].startsWith('--password=')) passArg = args[i].split('=')[1];
-                            else if (!args[i].startsWith('-')) {
-                                if (!userArg) userArg = args[i];
-                                else if (!passArg) passArg = args[i];
-                            }
-                        }
-                        if (!userArg) {
-                            console.log("Uso: login --user <usuario> [--password <senha>]");
-                            break;
-                        }
-                        if (!passArg) {
-                            passArg = 'senha123';
-                        }
-                        const authRes = fs.login(userArg, passArg);
-                        console.log(authRes);
-                        break;
-                    }
-                    case 'logout':
-                        console.log(fs.logout());
-                        break;
-                    case 'whoami':
-                        console.log(fs.whoami());
-                        break;
-                    case 'users':
-                        console.log(fs.getUsersStatusString());
-                        break;
-                    case 'audit_log':
-                    case 'audit':
-                        console.log(fs.getAuditLogString());
-                        break;
-                    case 'chmod':
-                        if (args.length < 2) {
-                            console.log("Uso: chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)");
-                        } else {
-                            console.log(fs.chmod(args[1], args[0]));
-                        }
-                        break;
-                    case 'chown':
-                        if (args.length < 2) {
-                            console.log("Uso: chown <usuario>[:<grupo>] <caminho>");
-                        } else {
-                            let owner = args[0];
-                            let grp = null;
-                            if (owner.includes(':')) {
-                                const sp = owner.split(':');
-                                owner = sp[0];
-                                grp = sp[1];
-                            }
-                            console.log(fs.chown(args[1], owner, grp));
-                        }
-                        break;
-                    case 'useradd': {
-                        if (args.length === 0) {
-                            console.log("Uso: useradd <usuario> [--group <grupo>] [--password <senha>]");
-                            break;
-                        }
-                        const usr = args[0];
-                        let grp = 'users';
-                        let pwd = '123';
-                        for (let i = 1; i < args.length; i++) {
-                            if (args[i] === '--group' && i + 1 < args.length) grp = args[++i];
-                            else if (args[i] === '--password' && i + 1 < args.length) pwd = args[++i];
-                        }
-                        console.log(fs.useradd(usr, pwd, grp));
-                        break;
-                    }
-                    case 'groupadd':
-                        if (args.length === 0) console.log("Uso: groupadd <grupo>");
-                        else console.log(fs.groupadd(args[0]));
-                        break;
-                    case 'encrypt_file': {
-                        let path = null;
-                        let key = null;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--key' && i + 1 < args.length) key = args[++i];
-                            else if (args[i].startsWith('--key=')) key = args[i].split('=')[1];
-                            else if (!args[i].startsWith('-')) {
-                                if (!path) path = args[i];
-                                else if (!key) key = args[i];
-                            }
-                        }
-                        if (!path || !key) {
-                            console.log("Uso: encrypt_file <caminho> --key <chave>");
-                        } else {
-                            console.log(fs.encryptFile(path, key));
-                        }
-                        break;
-                    }
-                    case 'decrypt_file': {
-                        let path = null;
-                        let key = null;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--key' && i + 1 < args.length) key = args[++i];
-                            else if (args[i].startsWith('--key=')) key = args[i].split('=')[1];
-                            else if (!args[i].startsWith('-')) {
-                                if (!path) path = args[i];
-                                else if (!key) key = args[i];
-                            }
-                        }
-                        if (!path || !key) {
-                            console.log("Uso: decrypt_file <caminho> --key <chave>");
-                        } else {
-                            console.log(fs.decryptFile(path, key));
-                        }
-                        break;
-                    }
-                    case 'antivirus_scan':
-                    case 'scan':
-                        console.log(fs.antivirusScan(args[0] || '/'));
-                        break;
-                    case 'tamper_block':
-                        if (args.length === 0) console.log("Uso: tamper_block <bloco_id> [novo_conteudo]");
-                        else console.log(fs.tamperBlock(parseInt(args[0], 10), args[1] || "DADO_ADULTERADO_DIRETAMENTE"));
-                        break;
-                    case 'infect_file':
-                        if (args.length === 0) console.log("Uso: infect_file <caminho> [assinatura]");
-                        else console.log(fs.infectFile(args[0], args[1] || 'TROJAN_PAYLOAD'));
-                        break;
-                    case 'disk_schedule': {
-                        let tracks = [98, 183, 37, 122, 14];
-                        let head = fs.diskScheduler.head;
-                        let algo = fs.diskScheduler.defaultAlgo;
-                        for (let i = 0; i < args.length; i++) {
-                            if (args[i] === '--head' && i + 1 < args.length) head = parseInt(args[++i], 10);
-                            else if (args[i] === '--algo' && i + 1 < args.length) algo = args[++i].toUpperCase();
-                            else if (!args[i].startsWith('-')) {
-                                tracks = args[i].replace(/[\[\]]/g, '').split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
-                            }
-                        }
-                        const res = fs.diskScheduler.schedule(tracks, head, algo);
-                        console.log(DiskScheduler.formatOutput(res));
-                        break;
-                    }
-                    case 'raid_status':
-                        console.log(fs.raid.getStatusString());
-                        break;
-                    case 'raid_config':
-                        if (args.length === 0) console.log(`Uso: raid_config <raid0|raid1|raid4|raid5> [num_discos] (Atual: ${fs.raid.level})`);
-                        else {
-                            fs.requireKernelMode('raid_config');
-                            fs.raid.setLevel(args[0], args[1] ? parseInt(args[1], 10) : null);
-                            console.log(`Arranjo RAID configurado para: ${fs.raid.level} com ${fs.raid.numDisks} discos.`);
-                        }
-                        break;
-                    case 'raid_fail':
-                        fs.requireKernelMode('raid_fail');
-                        console.log(fs.raid.failDisk(parseInt(args[0], 10)));
-                        break;
-                    case 'raid_recover':
-                        fs.requireKernelMode('raid_recover');
-                        console.log(fs.raid.recoverDisk(parseInt(args[0], 10)));
-                        break;
-                    case 'ssd_status':
-                        console.log(fs.ssd.getStatusString());
-                        break;
-                    case 'ssd_write': {
-                        const p = args[0] || '/dados/teste.bin';
-                        const nPages = args[1] ? parseInt(args[1], 10) : 4;
-                        fs.ssd.writePages(p, nPages);
-                        console.log(`${nPages} páginas gravadas em SSD para '${p}'.`);
-                        break;
-                    }
-                    case 'mkdir':
-                        fs.mkdir(args[0]);
-                        console.log(`Diretório criado: ${args[0]}`);
-                        break;
-                    case 'create': {
-                        let sz = 0;
-                        for (let i = 1; i < args.length; i++) {
-                            if (args[i] === '--size') sz = parseSize(args[++i]);
-                        }
-                        const c = fs.createFile(args[0], sz);
-                        console.log(`Arquivo '${c.getFullPath()}' criado (${formatSize(c.size)}).`);
-                        break;
-                    }
-                    case 'read_file':
-                    case 'read':
-                    case 'cat': {
-                        const r = fs.readFile(args[0]);
-                        console.log(`--- [ARQUIVO: ${r.path}] ---\nProprietário: ${r.owner}:${r.group} (${r.permissions} / ${r.permissionsOctal})\nTamanho: ${formatSize(r.size)}\nBlocos: ${r.dataBlocks.join(', ')}\nConteúdo: ${r.content}`);
-                        break;
-                    }
-                    case 'update': {
-                        let uSz = 0;
-                        for (let i = 1; i < args.length; i++) {
-                            if (args[i] === '--size') uSz = parseSize(args[++i]);
-                        }
-                        fs.updateFile(args[0], uSz);
-                        console.log(`Arquivo '${args[0]}' atualizado para ${formatSize(uSz)}.`);
-                        break;
-                    }
-                    case 'rm':
-                        fs.delete(args[0]);
-                        console.log(`Item '${args[0]}' removido.`);
-                        break;
-                    case 'cd':
-                        console.log(`Diretório atual: ${fs.cd(args[0] || '/')}`);
-                        break;
-                    case 'pwd':
-                        console.log(fs.pwd());
-                        break;
-                    case 'ls':
-                        fs.list(args[0] || '').forEach(it => {
-                            console.log(`  ${it.isDir ? '<DIR>' : '<ARQ>'} ${it.name.padEnd(20)} ${it.formattedSize}`);
-                        });
-                        break;
-                    case 'tree':
-                        console.log(fs.getTreeString());
-                        break;
-                    case 'fs_status':
-                        console.log(fs.getDiskStatusString(true));
-                        break;
-                    case 'strategy':
-                        console.log(args[0] ? fs.setStrategy(args[0]) : `Estratégia atual: ${fs.strategy}`);
-                        break;
-                    case 'compact':
-                        console.log(fs.compactDisk());
-                        break;
-                    case 'exit':
-                        process.exit(0);
-                        break;
-                    default:
-                        console.log(`Comando desconhecido: '${cmd}'.`);
-                        break;
-                }
+        const lower = raw.toLowerCase();
+        if (/^(?:etapa)?([1-5])$/.test(lower)) {
+            const st = parseInt(lower.match(/([1-5])$/)[1], 10);
+            const titles = {
+                1: "ETAPA 1 — Sistema de Arquivos, Árvore, Blocos e Fragmentação",
+                2: "ETAPA 2 — Entrada/Saída, Braço SSTF, RAID 5 XOR e SSD Wear Leveling",
+                3: "ETAPA 3 — Segurança, Kernel/User, ACL 750, Cifra e Antivírus",
+                4: "ETAPA 4 — Memória Híbrida, Compactação, Page Faults e Algoritmo LRU",
+                5: "ETAPA 5 — Ciclo de Processos, Syscalls, Mutex e Priority_RR"
+            };
+            osPrint(`\n=== MODO GUIADO: ${titles[st]} ===`);
+            osPrint("(A cada ENTER o próximo comando real será executado; 'q' volta ao shell.)\n");
+            activeStage = st;
+            pendingSteps = buildGuidedSteps(fs, st);
+            totalSteps = pendingSteps.length;
+            if (pendingSteps.length > 0) {
+                executeNextGuidedStep();
             }
-        } catch (e) {
-            console.log(e.message);
+            rl.prompt();
+            return;
         }
 
-        rl.setPrompt(`simulador:${fs.pwd()}> `);
+        try {
+            runSingleLine(raw);
+        } catch (e) {
+            osPrint(`[ERRO]: ${e.message}`);
+        }
+
+        rl.setPrompt(formatOSPrompt(fs));
         rl.prompt();
     });
 }
@@ -3704,6 +4041,9 @@ if (require.main === module) {
     } else if (process.argv.includes('demo2') || process.argv.includes('--demo2')) {
         const fs = new FileSystem();
         runStage2Demo(fs);
+    } else if (process.argv.includes('demo1') || process.argv.includes('--demo1')) {
+        const fs = new FileSystem();
+        runStage1Demo(fs);
     } else if (process.argv.includes('demo') || process.argv.includes('--demo')) {
         const fs = new FileSystem();
         runFullDemo(fs);

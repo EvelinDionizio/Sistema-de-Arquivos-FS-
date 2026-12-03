@@ -38,6 +38,8 @@ Funcionalidades da ETAPA 5 (Processos, Concorrência, Escalonamento & I/O):
 6. Métricas do Sistema (WT, TAT, AWT, ATT, Trocas de Contexto e Utilização da CPU)
 """
 
+import os
+import subprocess
 import sys
 import re
 import math
@@ -48,13 +50,27 @@ import secrets
 import time
 from datetime import datetime
 
-# Garante suporte a UTF-8 no Windows terminal
+# Garante suporte a UTF-8 e cores ANSI no Windows CMD/terminal
 if sys.platform == 'win32':
     try:
+        if hasattr(sys.stdin, 'reconfigure'):
+            sys.stdin.reconfigure(encoding='utf-8', errors='replace')
         if hasattr(sys.stdout, 'reconfigure'):
-            sys.stdout.reconfigure(encoding='utf-8')
+            sys.stdout.reconfigure(encoding='utf-8', errors='replace')
         if hasattr(sys.stderr, 'reconfigure'):
-            sys.stderr.reconfigure(encoding='utf-8')
+            sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+    try:
+        import ctypes
+        _k32 = ctypes.windll.kernel32
+        _k32.SetConsoleOutputCP(65001)
+        _k32.SetConsoleCP(65001)
+        _h_out = _k32.GetStdHandle(-11)
+        if _h_out and _h_out != -1:
+            _mode = ctypes.c_uint32()
+            if _k32.GetConsoleMode(_h_out, ctypes.byref(_mode)):
+                _k32.SetConsoleMode(_h_out, _mode.value | 0x0004)
     except Exception:
         pass
 
@@ -1074,9 +1090,9 @@ class MemoryManager:
         pid = self.next_pid
         self.next_pid += 1
 
-        proc = Process(pid, name, size_bytes, ptype_clean, burst_ms=burst_ms, priority=priority, syscall_spec=syscall_spec)
+        proc = Process(pid, name, size_bytes, ptype_clean, burst_ms=(burst_ms or 0), priority=priority, syscall_spec=syscall_spec)
 
-        if burst_ms > 0 or syscall_spec:
+        if (burst_ms or 0) > 0 or syscall_spec:
             calc_pages = size_bytes / self.page_size
             num_pages = math.ceil(calc_pages)
             proc.num_pages = num_pages
@@ -2812,8 +2828,33 @@ class FileSystem:
         self.memory_manager.init_stage5_sample_environment()
 
 # ==========================================
-# CENÁRIOS DE DEMONSTRAÇÃO (ETAPAS 1 E 2)
+# CENÁRIOS DE DEMONSTRAÇÃO (ETAPAS 1 A 5)
 # ==========================================
+def run_stage1_demo(fs: FileSystem):
+    print("\n" + "=" * 70)
+    print(">>> DEMONSTRAÇÃO DE ETAPA 1: SISTEMA DE ARQUIVOS <<<")
+    print("Disciplina: Sistemas Operacionais - Prof. Douglas Veras e Silva")
+    print("=" * 70 + "\n")
+
+    fs.logout()
+    print("> mkdir /sistema")
+    if not fs.resolve_node('/sistema'):
+        fs.mkdir("/sistema")
+    if not fs.resolve_node('/sistema/logs'):
+        print("> mkdir /sistema/logs")
+        fs.mkdir("/sistema/logs")
+    if not fs.resolve_node('/sistema/logs/app.log'):
+        print("> create /sistema/logs/app.log --size 10KB")
+        fs.create_file("/sistema/logs/app.log", 10 * 1024)
+    else:
+        fs.update_file("/sistema/logs/app.log", 10 * 1024)
+
+    print("\n[Exemplo 1.1 — Exibição da Árvore Hierárquica]:")
+    print(fs.get_tree_string())
+
+    print("\n[Exemplo 1.2 — Alocação Indexada e Análise de Fragmentação]:")
+    print(fs.get_disk_status_string(True))
+
 def run_stage2_demo(fs: FileSystem):
     print("\n" + "=" * 70)
     print(">>> DEMONSTRAÇÃO DE ETAPA 2: ENTRADA/SAÍDA & ARMAZENAMENTO <<<")
@@ -3061,772 +3102,1070 @@ def parse_write_file_cmd(raw_line: str):
 
     return path, content, size, tracks
 
-def start_cli():
-    fs = FileSystem()
-    fs.init_stage3_sample_files()
 
-    banner = """
+# ==========================================
+# INTERFACE DO SISTEMA OPERACIONAL NO TERMINAL (ModularOS v5.0)
+# ==========================================
+USE_ANSI = hasattr(sys.stdout, 'isatty') and sys.stdout.isatty()
+ANSI = {
+    'RESET': '\033[0m' if USE_ANSI else '',
+    'BOLD': '\033[1m' if USE_ANSI else '',
+    'DIM': '\033[2m' if USE_ANSI else '',
+    'CYAN': '\033[96m' if USE_ANSI else '',
+    'GREEN': '\033[92m' if USE_ANSI else '',
+    'YELLOW': '\033[93m' if USE_ANSI else '',
+    'RED': '\033[91m' if USE_ANSI else '',
+    'MAGENTA': '\033[95m' if USE_ANSI else '',
+    'BLUE': '\033[94m' if USE_ANSI else '',
+}
+
+
+def colorize_os_output(text: str) -> str:
+    """Aplica destaque ANSI no console interativo preservando saída limpa em pipes/testes."""
+    if not USE_ANSI or not text:
+        return text
+    colored = []
+    for line in str(text).splitlines():
+        stripped = line.strip()
+        if any(k in line for k in ('[OK', '[HIT]', 'CONCLUÍDO!', 'SUCESSO', 'Autenticado com sucesso')):
+            colored.append(f"{ANSI['GREEN']}{line}{ANSI['RESET']}")
+        elif any(k in line for k in ('[NEGADO]', '[PAGE FAULT', '[ALERTA]', 'Falha forçada', '[ERRO]')):
+            colored.append(f"{ANSI['RED']}{ANSI['BOLD']}{line}{ANSI['RESET']}")
+        elif any(k in line for k in ('LACUNA', 'SYSCALL', 'Fragmentação Interna', 'Quantum')):
+            colored.append(f"{ANSI['YELLOW']}{line}{ANSI['RESET']}")
+        elif stripped.startswith(('---', '===', '[')) and len(stripped) > 2:
+            colored.append(f"{ANSI['CYAN']}{line}{ANSI['RESET']}")
+        else:
+            colored.append(line)
+    return "\n".join(colored)
+
+
+def _os_print(text):
+    print(colorize_os_output(str(text)))
+
+
+def print_kernel_boot():
+    """Exibe sequência de boot do kernel ModularOS no terminal."""
+    is_tty = hasattr(sys.stdin, 'isatty') and sys.stdin.isatty() and USE_ANSI
+    if is_tty:
+        os.system('cls' if sys.platform == 'win32' else 'clear')
+    boot_lines = [
+        ("[  0.0000] ModularOS Kernel v5.0-x64 SMP iniciando subsistemas...", "CYAN"),
+        ("[  0.0124] VFS/Disk: Montando raiz '/' (16 blocos físicos de 4 KB)...", "GREEN"),
+        ("[  0.0289] E/S & RAID: Carregando SSTF/SCAN, RAID 5 (XOR) e SSD FTL...", "GREEN"),
+        ("[  0.0415] Segurança: UserManager (SHA-256 + Salt), Matriz ACL e Antivírus...", "GREEN"),
+        ("[  0.0602] Memória & CPU: RAM Reservada 4 MB + Paginação LRU + Priority_RR...", "GREEN"),
+    ]
+    for msg, col in boot_lines:
+        if USE_ANSI:
+            ok_tag = f"{ANSI['GREEN']}{ANSI['BOLD']}[  OK  ]{ANSI['RESET']}"
+            print(f"{ANSI[col]}{msg}{ANSI['RESET']} {ok_tag}", flush=True)
+        else:
+            print(f"{msg} [  OK  ]", flush=True)
+        if is_tty:
+            time.sleep(0.08)
+    print()
+
+
+def get_os_dashboard(fs: FileSystem) -> str:
+    """Painel de estado do SO estilo neofetch/sysinfo."""
+    u = fs.current_user
+    used_blocks = sum(1 for b in fs.disk.blocks if b.type != 'FREE')
+    res_free = sum(s.size_kb for s in fs.memory_manager.reserved_segments if s.is_free)
+    res_used = fs.memory_manager.total_reserved_kb - res_free
+    occ_frames = sum(1 for f in fs.memory_manager.frames if not f.is_free)
+    ssd_pe = sum(b.erase_count for b in fs.ssd.blocks)
+
+    rst = ANSI['RESET']
+    bld = ANSI['BOLD']
+    cyn = ANSI['CYAN']
+    mcol = ANSI['GREEN'] if u.mode == 'MODO_KERNEL' else ANSI['YELLOW']
+
+    lines = [
+        f"{cyn}+======================================================================+{rst}",
+        f"{cyn}|{rst}  {bld}ModularOS v5.0 — Terminal Interativo do Sistema Operacional{rst}         {cyn}|{rst}",
+        f"{cyn}|{rst}  Disciplina: Sistemas Operacionais • Prof. Douglas Veras e Silva     {cyn}|{rst}",
+        f"{cyn}+----------------------------------------------------------------------+{rst}",
+        f"  Usuário/Modo : {u.username}:{u.group}  [{mcol}{u.mode}{rst}]",
+        f"  Disco & VFS  : {used_blocks}/{fs.disk.total_blocks} blocos usados ({fs.strategy}) | Diretório: {fs.pwd()}",
+        f"  E/S & RAID   : {fs.raid.level} ({fs.raid.num_disks} discos) | SSD Ciclos P/E: {ssd_pe} | Cabeça HDD: {fs.disk_scheduler.head}",
+        f"  Memória RAM  : Reservada {res_used}/{fs.memory_manager.total_reserved_kb} KB | Molduras Dinâmicas: {occ_frames}/{fs.memory_manager.num_frames} ({fs.memory_manager.page_replacement_algo})",
+        f"{cyn}+----------------------------------------------------------------------+{rst}",
+        f"  Modo Guiado (Aula): [1] Etapa 1  [2] Etapa 2  [3] Etapa 3",
+        f"                      [4] Etapa 4  [5] Etapa 5  [0] Demo Completa",
+        f"  Comandos do SO    : [t] 23 Testes | ps | mem | sysinfo | clear | help | exit",
+        f"{cyn}+======================================================================+{rst}",
+    ]
+    return "\n".join(lines)
+
+
+def get_ps_table(fs: FileSystem) -> str:
+    """Lista os processos ativos no Kernel e na RAM Dinâmica/Reservada."""
+    procs = list(fs.memory_manager.processes.values())
+    lines = [
+        "=== TABELA DE PROCESSOS DO KERNEL (ps) ===",
+        f"{'PID':<6} | {'Nome':<20} | {'Tipo':<9} | {'Prio':<5} | {'Burst':<7} | {'Estado':<11} | {'Alocação'}",
+        "-" * 86,
+        f"{'0':<6} | {'Núcleo Base do SO':<20} | {'kernel':<9} | {'0':<5} | {'---':<7} | {'EXECUTANDO':<11} | [0.0 MB - 1.0 MB] (1024 KB)"
+    ]
+    if not procs:
+        lines.append("-" * 86)
+        lines.append("(Apenas Núcleo Base do SO ativo. Crie processos na Etapa 4 ou 5 para listá-los.)")
+        return "\n".join(lines)
+
+    for p in procs:
+        if p.process_type == 'critical' and p.start_kb is not None and p.end_kb is not None:
+            alloc = f"[{(p.start_kb/1024):.1f} MB - {(p.end_kb/1024):.1f} MB] ({p.end_kb - p.start_kb} KB)"
+        else:
+            loaded = sum(1 for pg in p.pages.values() if pg.present)
+            alloc = f"{p.num_pages} Págs Lógicas ({loaded} na RAM)"
+        burst_s = f"{p.burst_ms}ms" if p.burst_ms else "---"
+        lines.append(f"{p.pid:<6} | {p.name:<20} | {p.process_type:<9} | {p.priority:<5} | {burst_s:<7} | {p.state:<11} | {alloc}")
+    lines.append("-" * 86)
+    return "\n".join(lines)
+
+
+def format_os_prompt(fs: FileSystem) -> str:
+    """Retorna o prompt estilo shell UNIX refletindo usuário e privilégio atual."""
+    u = fs.current_user
+    pwd = fs.pwd()
+    if u.mode == 'MODO_KERNEL':
+        if USE_ANSI:
+            return f"{ANSI['GREEN']}{ANSI['BOLD']}{u.username}@modular-os{ANSI['RESET']}:{ANSI['CYAN']}{pwd}{ANSI['RESET']} {ANSI['GREEN']}[KERNEL]#{ANSI['RESET']} "
+        return f"{u.username}@modular-os:{pwd} [KERNEL]# "
+    if USE_ANSI:
+        return f"{ANSI['YELLOW']}{ANSI['BOLD']}{u.username}@modular-os{ANSI['RESET']}:{ANSI['CYAN']}{pwd}{ANSI['RESET']} {ANSI['YELLOW']}[USUARIO]$ {ANSI['RESET']}"
+    return f"{u.username}@modular-os:{pwd} [USUARIO]$ "
+
+
+def get_cli_banner() -> str:
+    return """
 ======================================================================
-  SIMULADOR DE SISTEMA DE ARQUIVOS, E/S, SEGURANÇA, MEMÓRIA & PROCESSOS (ETAPAS 1 A 5)
+  ModularOS v5.0 — COMANDOS DO SISTEMA OPERACIONAL (ETAPAS 1 A 5)
   Sistemas Operacionais - Prof. Douglas Veras e Silva
 ======================================================================
+Atalhos de Execução Guiada Passo a Passo (Ideal para Sala de Aula):
+  1, 2, 3, 4 ou 5                   - Executa passo a passo a Etapa escolhida
+  0                                 - Demonstração completa automática (Etapas 1..5)
+  t / testes                        - Executa as 23 suítes de testes ao vivo
+
+Comandos Nativos de Shell do SO:
+  sysinfo / neofetch                - Painel de hardware, RAM, Disco, RAID e Modo
+  ps / tasklist                     - Tabela de processos ativos no Kernel
+  clear / cls                       - Limpa a tela e reexibe o painel do SO
+
 Comandos da ETAPA 1 (Sistema de Arquivos):
   mkdir <caminho>                   - Cria diretório
   create <caminho> --size <tam>     - Cria arquivo com tamanho
-  read <caminho>                    - Lê arquivo
-  read_file <caminho>               - Lê arquivo (com verificação de ACL)
+  read / cat <caminho>              - Lê arquivo (com verificação de ACL)
   update <caminho> --size <tam>     - Atualiza tamanho de arquivo
   rm <caminho>                      - Remove arquivo ou pasta
-  cd <caminho>                      - Navega entre diretórios
-  pwd                               - Exibe caminho atual
-  ls [caminho]                      - Lista itens (com permissões e donos)
-  tree                              - Exibe árvore do sistema
+  cd <caminho> / pwd / ls / tree    - Navega e lista diretórios
   fs_status [--details]             - Mapa físico e relatório de fragmentação
-  strategy <indexed|contiguous|linked> - Alterna estratégia física
-  compact                           - Compacta disco (desfragmentação)
+  strategy <indexed|contiguous|linked> / compact
 
 Comandos da ETAPA 2 (Entrada/Saída, Escalonamento & RAID):
   write_file <caminho> ["texto"] [--size <tam>] [trilhas]
-                                    - Gravação integrada (E/S, RAID e Escalonamento)
   disk_schedule [trilhas] [--head N] [--algo sstf|scan|c-scan|fcfs]
-                                    - Simula escalonamento do braço de disco
-  raid_status                       - Exibe status do arranjo RAID
-  raid_config <raid0|raid1|raid4|raid5> [num_discos]
-                                    - Configura arranjo RAID
-  raid_fail <disco_id>              - Força falha em um disco do RAID
-  raid_recover <disco_id>           - Reconstrói e recupera disco via XOR
-  ssd_status                        - Exibe blocos, páginas e Wear Leveling do SSD
-  ssd_write <caminho> [num_páginas] - Simula escritas e desgaste em SSD
+  raid_status / raid_config <raid0|raid1|raid4|raid5> [discos] / raid_fail <id> / raid_recover <id>
+  ssd_status / ssd_write <caminho> [num_páginas]
 
 Comandos da ETAPA 3 (Segurança, Privilégios, ACL, Criptografia & Anti-Vírus):
-  login --user <usr> [--password <pwd>] - Autentica usuário no sistema
-  logout                                - Desconecta usuário atual (retorna ao root)
-  whoami                                - Exibe usuário ativo, grupo e modo de privilégio
-  chmod <750|rwxr-x---> <caminho>       - Altera permissões de arquivo/diretório
-  chown <dono>[:<grupo>] <caminho>      - Altera proprietário e grupo do objeto
-  encrypt_file <caminho> --key <chave>  - Criptografa conteúdo em repouso nos blocos
-  decrypt_file <caminho> --key <chave>  - Descriptografa conteúdo com a chave
-  antivirus_scan [caminho]              - Varredura de integridade (hashes e assinaturas)
-  tamper_block <id> [dado]              - Simula adulteração não autorizada no bloco de disco
-  infect_file <caminho> [assinatura]    - Injeta assinatura maliciosa para teste
-  useradd <usr> [--group <g>] [--password <p>] - Cadastra novo usuário com hash + salt
-  groupadd <grupo>                      - Cadastra novo grupo
-  users                                 - Lista usuários e grupos cadastrados
-  audit_log                             - Exibe histórico de auditoria de segurança
+  login --user <usr> [--password <pwd>] / logout / whoami
+  chmod <750|rwxr-x---> <caminho> / chown <dono>[:<grupo>] <caminho>
+  encrypt_file <caminho> --key <chave> / decrypt_file <caminho> --key <chave>
+  antivirus_scan [caminho] / tamper_block <id> [dado] / infect_file <caminho>
+  useradd / groupadd / users / audit_log
 
 Comandos da ETAPA 4 (Gerenciamento de Memória Real e Virtual):
   create_process --name <nome> --size <tam> --type <critical|normal>
-                                    - Cria processo crítico (área contígua) ou virtual (paginado)
-  terminate_process --name <nome>   - Encerra processo e libera sua memória
+  terminate_process --name <nome>
   translate_address --process <nome> --page <n>
-                                    - Traduz página lógica para moldura física na RAM
   execute_step --process <nome> --instruction <instrucao>
-                                    - Simula instrução, detecção de HIT ou Page Fault e LRU
-  memory_status [--reserved|--virtual]
-                                    - Exibe mapa da área reservada ou tabelas de páginas
-  memory_compact [--reserved]       - Compacta blocos contíguos da área reservada
+  memory_status [--reserved|--virtual] / memory_compact [--reserved]
 
-Comandos da ETAPA 5 (Gerenciamento de Processos, Concorrência & Escalonamento):
+Comandos da ETAPA 5 (Processos, Concorrência & Escalonamento):
   create_process --name <nome> [--burst <N>ms] [--priority <1|2>] [--syscall <spec>]
-                                    - Cria processo com perfil de E/S e prioridade
   run_simulation --process <nome> [--steps <N>]
-                                    - Executa passos com referências de páginas e LRU
-  simulate_concurrency              - Demonstra bloqueio por Syscall e Mutex entre Threads
+  simulate_concurrency
   schedule [--algorithm Priority_RR] [--quantum <N>ms]
-                                    - Escalonamento combinado (Prioridades + Round-Robin)
 
-Demonstrações Automatizadas:
-  demo                              - Executa demonstração completa (Etapas 1, 2, 3, 4 e 5)
-  demo2                             - Executa demonstração focada na Etapa 2
-  demo3                             - Executa demonstração focada na Etapa 3
-  demo4                             - Executa demonstração focada na Etapa 4
-  demo5                             - Executa demonstração focada na Etapa 5
-  help                              - Exibe esta ajuda
-  exit                              - Encerra o simulador
+Demonstrações: demo | demo1 | demo2 | demo3 | demo4 | demo5 | help | exit
 ======================================================================
 """
-    print(banner)
+
+
+def run_guided_stage(fs: FileSystem, stage_num: int):
+    """Executa uma etapa passo a passo direto no prompt do SO (1 comando por ENTER)."""
+    is_interactive_tty = hasattr(sys.stdin, 'isatty') and sys.stdin.isatty() and USE_ANSI
+    stage_titles = {
+        1: "ETAPA 1 — Sistema de Arquivos, Árvore, Blocos e Fragmentação",
+        2: "ETAPA 2 — Entrada/Saída, Braço SSTF, RAID 5 XOR e SSD Wear Leveling",
+        3: "ETAPA 3 — Segurança, Kernel/User, ACL 750, Cifra e Antivírus",
+        4: "ETAPA 4 — Memória Híbrida, Compactação, Page Faults e Algoritmo LRU",
+        5: "ETAPA 5 — Ciclo de Processos, Syscalls, Mutex e Priority_RR",
+    }
+
+    if stage_num not in stage_titles:
+        _os_print(f"[ERRO]: Etapa inválida '{stage_num}'. Escolha entre 1 e 5.")
+        return
+
+    print(colorize_os_output(f"\n=== MODO GUIADO: {stage_titles[stage_num]} ==="))
+    print(colorize_os_output("(A cada ENTER o próximo comando real será digitado e executado; 'q' volta ao shell.)\n"))
+
+    # Preparação limpa para garantir reprodutibilidade em apresentações repetidas
+    fs.logout()
+    if stage_num == 1:
+        if fs.resolve_node('/projetos'):
+            fs.delete('/projetos')
+        steps = [
+            "mkdir /projetos",
+            "create /projetos/dados.bin --size 10KB",
+            "tree",
+            "fs_status --details",
+        ]
+    elif stage_num == 2:
+        if fs.resolve_node('/dados'):
+            fs.delete('/dados')
+        fs.disk_scheduler.head = 53
+        fs.raid.set_level('RAID 5', 3)
+        steps = [
+            "disk_schedule [98,183,37,122,14] --head 53 --algo sstf",
+            "mkdir /dados",
+            "write_file /dados/planilha.csv --size 8KB",
+            "ssd_write /dados/cache.bin 4",
+        ]
+    elif stage_num == 3:
+        if fs.resolve_node('/home/carlos/segredo.txt'):
+            fs.delete('/home/carlos/segredo.txt')
+        if fs.resolve_node('/sistema/logs/app.log'):
+            fs.delete('/sistema/logs/app.log')
+        fs.init_stage3_sample_files()
+        steps = [
+            "login --user carlos --password senha123",
+            "whoami",
+            "read_file /sistema/config.sys",
+            "logout",
+            'encrypt_file /home/carlos/segredo.txt --key "MinhaChave123"',
+            "antivirus_scan /",
+        ]
+    elif stage_num == 4:
+        fs.init_stage4_sample_environment()
+        steps = [
+            'create_process --name "Kernel_DiskDriver" --size 512KB --type critical',
+            'create_process --name "Kernel_NetDriver" --size 1024KB --type critical',
+            'create_process --name "Kernel_CryptoEngine" --size 512KB --type critical',
+            'terminate_process --name "Kernel_NetDriver"',
+            "memory_status --reserved",
+            "memory_compact --reserved",
+            'create_process --name "App_Navegador" --size 10KB --type normal',
+            "translate_address --process App_Navegador --page 1",
+            'execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"',
+        ]
+    else:
+        fs.init_stage5_sample_environment()
+        steps = [
+            'create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"',
+            'create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"',
+            "run_simulation --process App_Web --steps 3",
+            "simulate_concurrency",
+            "schedule --algorithm Priority_RR --quantum 2ms",
+        ]
+
+    total = len(steps)
+    for idx, cmd_str in enumerate(steps):
+        # Hooks de preparação de cenário antes de comandos específicos
+        if stage_num == 3 and cmd_str.startswith("antivirus_scan"):
+            app_log = fs.resolve_node("/sistema/logs/app.log")
+            if app_log and app_log.data_blocks:
+                fs.disk.blocks[app_log.data_blocks[0]].raw_data = "MODIFICACAO_DIRETA_NO_BLOCO_SEM_PASSAR_PELO_FS"
+        elif stage_num == 4 and cmd_str.startswith("translate_address"):
+            f88 = fs.memory_manager.frames[88]
+            f88.is_free = False
+            f88.owner_pid = 102
+            f88.owner_name = "App_Anterior"
+            f88.logical_page = 0
+            f88.last_accessed_ms = 45
+            p_nav = fs.memory_manager.processes.get("App_Navegador")
+            if p_nav and 1 in p_nav.pages:
+                p_nav.pages[1].present = True
+                p_nav.pages[1].frame_id = 12
+                f12 = fs.memory_manager.frames[12]
+                f12.is_free = False
+                f12.owner_pid = p_nav.pid
+                f12.owner_name = p_nav.name
+                f12.logical_page = 1
+                f12.last_accessed_ms = 5
+                fs.memory_manager.active_frame_ids = [12, 88]
+
+        prompt_str = format_os_prompt(fs)
+        if is_interactive_tty:
+            sys.stdout.write(prompt_str)
+            sys.stdout.flush()
+            for ch in cmd_str:
+                sys.stdout.write(ch)
+                sys.stdout.flush()
+                time.sleep(0.008)
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+        else:
+            print(f"{prompt_str}{cmd_str}")
+
+        execute_cli_line(fs, cmd_str)
+
+        if idx < total - 1:
+            try:
+                resp = input(f"\n[Etapa {stage_num} • Passo {idx+1}/{total} concluído | ENTER = Próximo comando | 'q' = Voltar ao Shell]: ").strip().lower()
+                if resp == 'q':
+                    print("Retornando ao shell principal...\n")
+                    break
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+        else:
+            print(colorize_os_output(f"\n[OK] Etapa {stage_num} finalizada com sucesso!\n"))
+
+
+def execute_cli_line(fs: FileSystem, line: str) -> bool:
+    """Executa uma única linha de comando no shell do ModularOS. Retorna False apenas em exit/quit."""
+    line = line.strip()
+    if not line:
+        return True
+
+    banner = get_cli_banner()
+
+    try:
+        parts = shlex.split(line)
+        if not parts:
+            return True
+        cmd = parts[0].lower()
+        args = parts[1:]
+
+        if cmd in ('exit', 'quit'):
+            _os_print("Desligando ModularOS v5.0 com segurança... [OK]")
+            return False
+
+        elif cmd == 'help':
+            print(banner)
+
+        elif cmd in ('clear', 'cls'):
+            if USE_ANSI:
+                os.system('cls' if sys.platform == 'win32' else 'clear')
+            print(get_os_dashboard(fs))
+
+        elif cmd in ('sysinfo', 'neofetch', 'painel'):
+            print(get_os_dashboard(fs))
+
+        elif cmd in ('ps', 'procs', 'tasklist'):
+            _os_print(get_ps_table(fs))
+
+        elif cmd == '0':
+            run_full_demo(fs)
+
+        elif cmd in ('1', '2', '3', '4', '5', 'etapa1', 'etapa2', 'etapa3', 'etapa4', 'etapa5'):
+            stage_num = int(cmd[-1])
+            run_guided_stage(fs, stage_num)
+
+        elif cmd in ('t', 'testes', 'self_test'):
+            test_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test_all.py')
+            if os.path.exists(test_path):
+                subprocess.run([sys.executable, test_path], check=False)
+            else:
+                _os_print("[ERRO]: Arquivo test_all.py não encontrado.")
+
+        elif cmd == 'demo1':
+            run_stage1_demo(fs)
+
+        # --- COMANDOS ETAPA 3 (Segurança e Proteção) ---
+        elif cmd == 'login':
+            user_arg = None
+            pass_arg = None
+            i = 0
+            while i < len(args):
+                if args[i] == '--user' and i + 1 < len(args):
+                    user_arg = args[i + 1]
+                    i += 1
+                elif args[i] == '--password' and i + 1 < len(args):
+                    pass_arg = args[i + 1]
+                    i += 1
+                elif not args[i].startswith('-'):
+                    if not user_arg:
+                        user_arg = args[i]
+                    elif not pass_arg:
+                        pass_arg = args[i]
+                i += 1
+            if not user_arg:
+                _os_print("Uso: login --user <usuario> [--password <senha>]")
+                return True
+            if not pass_arg:
+                try:
+                    import getpass
+                    pass_arg = getpass.getpass("Senha: ")
+                except Exception:
+                    pass_arg = input("Senha: ")
+            try:
+                res = fs.login(user_arg, pass_arg)
+                _os_print(res)
+            except PermissionError as pe:
+                _os_print(pe)
+
+        elif cmd == 'logout':
+            _os_print(fs.logout())
+
+        elif cmd == 'whoami':
+            _os_print(fs.whoami())
+
+        elif cmd == 'chmod':
+            if len(args) < 2:
+                _os_print("Uso: chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)")
+                return True
+            mode = args[0]
+            path = args[1]
+            try:
+                _os_print(fs.chmod(path, mode))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'chown':
+            if len(args) < 2:
+                _os_print("Uso: chown <usuario>[:<grupo>] <caminho>")
+                return True
+            target_owner = args[0]
+            path = args[1]
+            new_grp = None
+            if ':' in target_owner:
+                target_owner, new_grp = target_owner.split(':', 1)
+            try:
+                _os_print(fs.chown(path, target_owner, new_grp))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'encrypt_file':
+            path = None
+            key = None
+            i = 0
+            while i < len(args):
+                if args[i] == '--key' and i + 1 < len(args):
+                    key = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--key='):
+                    key = args[i].split('=', 1)[1]
+                elif not args[i].startswith('-'):
+                    if not path:
+                        path = args[i]
+                    elif not key:
+                        key = args[i]
+                i += 1
+            if not path or not key:
+                _os_print("Uso: encrypt_file <caminho> --key <chave>")
+                return True
+            try:
+                _os_print(fs.encrypt_file(path, key))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'decrypt_file':
+            path = None
+            key = None
+            i = 0
+            while i < len(args):
+                if args[i] == '--key' and i + 1 < len(args):
+                    key = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--key='):
+                    key = args[i].split('=', 1)[1]
+                elif not args[i].startswith('-'):
+                    if not path:
+                        path = args[i]
+                    elif not key:
+                        key = args[i]
+                i += 1
+            if not path or not key:
+                _os_print("Uso: decrypt_file <caminho> --key <chave>")
+                return True
+            try:
+                _os_print(fs.decrypt_file(path, key))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('antivirus_scan', 'scan'):
+            target_p = args[0] if args else '/'
+            try:
+                _os_print(fs.antivirus_scan(target_p))
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'tamper_block':
+            if not args or not args[0].isdigit():
+                _os_print("Uso: tamper_block <bloco_id> [novo_conteudo]")
+                return True
+            b_id = int(args[0])
+            raw_d = args[1] if len(args) > 1 else "DADO_ADULTERADO_DIRETAMENTE"
+            try:
+                _os_print(fs.tamper_block(b_id, raw_d))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'infect_file':
+            if not args:
+                _os_print("Uso: infect_file <caminho> [assinatura]")
+                return True
+            p = args[0]
+            sig = args[1] if len(args) > 1 else 'TROJAN_PAYLOAD'
+            try:
+                _os_print(fs.infect_file(p, sig))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'useradd':
+            if not args:
+                _os_print("Uso: useradd <usuario> [--group <grupo>] [--password <senha>]")
+                return True
+            usr = args[0]
+            grp = 'users'
+            pwd = '123'
+            i = 1
+            while i < len(args):
+                if args[i] == '--group' and i + 1 < len(args):
+                    grp = args[i + 1]
+                    i += 1
+                elif args[i] == '--password' and i + 1 < len(args):
+                    pwd = args[i + 1]
+                    i += 1
+                i += 1
+            try:
+                _os_print(fs.useradd(usr, pwd, grp))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'groupadd':
+            if not args:
+                _os_print("Uso: groupadd <grupo>")
+                return True
+            try:
+                _os_print(fs.groupadd(args[0]))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'users':
+            _os_print(fs.get_users_status_string())
+
+        elif cmd in ('audit_log', 'audit'):
+            _os_print(fs.get_audit_log_string())
+
+        elif cmd == 'demo3':
+            run_stage3_demo(fs)
+
+        # --- COMANDOS ETAPA 4 E 5 (Memória, Processos, Concorrência & Escalonamento) ---
+        elif cmd in ('create_process', 'create_proc'):
+            name = None
+            size = 0
+            ptype = 'normal'
+            burst = None
+            priority = 1
+            syscall = None
+            i = 0
+            while i < len(args):
+                if args[i] == '--name' and i + 1 < len(args):
+                    name = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--name='):
+                    name = args[i].split('=', 1)[1]
+                elif args[i] == '--size' and i + 1 < len(args):
+                    size = parse_size(args[i + 1])
+                    i += 1
+                elif args[i].startswith('--size='):
+                    size = parse_size(args[i].split('=', 1)[1])
+                elif args[i] == '--type' and i + 1 < len(args):
+                    ptype = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--type='):
+                    ptype = args[i].split('=', 1)[1]
+                elif args[i] == '--burst' and i + 1 < len(args):
+                    raw_b = re.sub(r'[^0-9]', '', args[i + 1])
+                    burst = int(raw_b) if raw_b else 0
+                    i += 1
+                elif args[i].startswith('--burst='):
+                    raw_b = re.sub(r'[^0-9]', '', args[i].split('=', 1)[1])
+                    burst = int(raw_b) if raw_b else 0
+                elif args[i] == '--priority' and i + 1 < len(args):
+                    priority = int(args[i + 1])
+                    i += 1
+                elif args[i].startswith('--priority='):
+                    priority = int(args[i].split('=', 1)[1])
+                elif args[i] == '--syscall' and i + 1 < len(args):
+                    syscall = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--syscall='):
+                    syscall = args[i].split('=', 1)[1]
+                elif not args[i].startswith('-'):
+                    if not name:
+                        name = args[i]
+                    elif size == 0:
+                        size = parse_size(args[i])
+                    else:
+                        ptype = args[i]
+                i += 1
+            if (burst is not None or syscall is not None) and size <= 0:
+                size = 10 * 1024
+            if not name or size <= 0:
+                _os_print("Uso: create_process --name <nome> [--size <tam>] [--type <critical|normal>] [--burst <N>ms] [--priority <N>] [--syscall <spec>]")
+                return True
+            try:
+                _os_print(fs.create_process(name, size, ptype, burst_ms=(burst or 0), priority=priority, syscall_spec=syscall))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('terminate_process', 'kill_process', 'kill_proc'):
+            name = None
+            i = 0
+            while i < len(args):
+                if args[i] == '--name' and i + 1 < len(args):
+                    name = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--name='):
+                    name = args[i].split('=', 1)[1]
+                elif not args[i].startswith('-'):
+                    name = args[i]
+                i += 1
+            if not name:
+                _os_print("Uso: terminate_process --name <nome>")
+                return True
+            try:
+                _os_print(fs.terminate_process(name))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('translate_address', 'translate'):
+            proc = None
+            page = None
+            i = 0
+            while i < len(args):
+                if args[i] == '--process' and i + 1 < len(args):
+                    proc = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--process='):
+                    proc = args[i].split('=', 1)[1]
+                elif args[i] == '--page' and i + 1 < len(args):
+                    page = int(args[i + 1])
+                    i += 1
+                elif args[i].startswith('--page='):
+                    page = int(args[i].split('=', 1)[1])
+                elif not args[i].startswith('-'):
+                    if not proc:
+                        proc = args[i]
+                    elif page is None and args[i].isdigit():
+                        page = int(args[i])
+                i += 1
+            if not proc or page is None:
+                _os_print("Uso: translate_address --process <nome> --page <n>")
+                return True
+            try:
+                _os_print(fs.translate_address(proc, page))
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('execute_step', 'step'):
+            proc = None
+            instr = "LOAD_DATA"
+            i = 0
+            while i < len(args):
+                if args[i] == '--process' and i + 1 < len(args):
+                    proc = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--process='):
+                    proc = args[i].split('=', 1)[1]
+                elif args[i] == '--instruction' and i + 1 < len(args):
+                    instr = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--instruction='):
+                    instr = args[i].split('=', 1)[1]
+                elif not args[i].startswith('-'):
+                    if not proc:
+                        proc = args[i]
+                    else:
+                        instr = args[i]
+                i += 1
+            if not proc:
+                _os_print("Uso: execute_step --process <nome> --instruction <instrucao>")
+                return True
+            try:
+                _os_print(fs.execute_step(proc, instr))
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('memory_status', 'mem_status', 'mem'):
+            area = None
+            if args:
+                area = args[0]
+            try:
+                _os_print(fs.memory_status(area))
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('memory_compact', 'mem_compact'):
+            area = 'reserved'
+            if args:
+                area = args[0]
+            try:
+                _os_print(fs.memory_compact(area))
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'demo4':
+            run_stage4_demo(fs)
+
+        # --- COMANDOS ETAPA 5 (Processos, Concorrência e Escalonamento) ---
+        elif cmd in ('run_simulation', 'simulate'):
+            proc = None
+            steps = 3
+            i = 0
+            while i < len(args):
+                if args[i] == '--process' and i + 1 < len(args):
+                    proc = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--process='):
+                    proc = args[i].split('=', 1)[1]
+                elif args[i] == '--steps' and i + 1 < len(args):
+                    steps = int(args[i + 1])
+                    i += 1
+                elif args[i].startswith('--steps='):
+                    steps = int(args[i].split('=', 1)[1])
+                elif not args[i].startswith('-'):
+                    if not proc:
+                        proc = args[i]
+                    else:
+                        try:
+                            steps = int(args[i])
+                        except ValueError:
+                            pass
+                i += 1
+            if not proc:
+                proc = "App_Web"
+            try:
+                _os_print(fs.run_simulation(process_name=proc, steps=steps))
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('simulate_concurrency', 'concurrency'):
+            try:
+                _os_print(fs.simulate_concurrency())
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'schedule':
+            algo = "Priority_RR"
+            quantum = 2
+            i = 0
+            while i < len(args):
+                if args[i] == '--algorithm' and i + 1 < len(args):
+                    algo = args[i + 1]
+                    i += 1
+                elif args[i].startswith('--algorithm='):
+                    algo = args[i].split('=', 1)[1]
+                elif args[i] == '--quantum' and i + 1 < len(args):
+                    raw_q = re.sub(r'[^0-9]', '', args[i + 1])
+                    quantum = int(raw_q) if raw_q else 2
+                    i += 1
+                elif args[i].startswith('--quantum='):
+                    raw_q = re.sub(r'[^0-9]', '', args[i].split('=', 1)[1])
+                    quantum = int(raw_q) if raw_q else 2
+                i += 1
+            try:
+                _os_print(fs.schedule(algorithm=algo, quantum_ms=quantum))
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'demo5':
+            run_stage5_demo(fs)
+
+        # --- COMANDOS ETAPA 2 (E/S, Escalonamento & RAID) ---
+        elif cmd == 'write_file':
+            path, content, size, tracks = parse_write_file_cmd(line)
+            if not path:
+                _os_print("Uso: write_file <caminho> [\"conteudo\"] [--size <tam>] [--tracks <t1,t2,...>]")
+                return True
+            try:
+                result = fs.write_file(path, content=content, size_bytes=size, pending_tracks=tracks, test_failure=True)
+                _os_print(result)
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'disk_schedule':
+            tracks = []
+            head = fs.disk_scheduler.head
+            algo = fs.disk_scheduler.default_algo
+            i = 0
+            while i < len(args):
+                arg = args[i]
+                if arg == '--head' and i + 1 < len(args):
+                    head = int(args[i + 1])
+                    i += 1
+                elif arg == '--algo' and i + 1 < len(args):
+                    algo = args[i + 1].upper()
+                    i += 1
+                elif not arg.startswith('-'):
+                    clean_tr = arg.replace('[', '').replace(']', '')
+                    for t in clean_tr.split(','):
+                        if t.strip().isdigit():
+                            tracks.append(int(t.strip()))
+                i += 1
+            if not tracks:
+                tracks = [98, 183, 37, 122, 14]
+            res = fs.disk_scheduler.schedule(tracks, head=head, algo=algo)
+            _os_print(DiskScheduler.format_output(res))
+
+        elif cmd == 'raid_status':
+            _os_print(fs.raid.get_status_string())
+
+        elif cmd == 'raid_config':
+            if not args:
+                _os_print(f"Uso: raid_config <raid0|raid1|raid4|raid5> [num_discos] (Atual: {fs.raid.level})")
+                return True
+            lvl = args[0]
+            n_disks = int(args[1]) if len(args) > 1 and args[1].isdigit() else None
+            try:
+                fs.require_kernel_mode('raid_config')
+                fs.raid.set_level(lvl, n_disks)
+                _os_print(f"Arranjo RAID configurado para: {fs.raid.level} com {fs.raid.num_disks} discos.")
+            except PermissionError as pe:
+                _os_print(pe)
+
+        elif cmd == 'raid_fail':
+            if not args or not args[0].isdigit():
+                _os_print("Uso: raid_fail <disco_id>")
+                return True
+            try:
+                fs.require_kernel_mode('raid_fail')
+                _os_print(fs.raid.fail_disk(int(args[0])))
+            except PermissionError as pe:
+                _os_print(pe)
+
+        elif cmd == 'raid_recover':
+            if not args or not args[0].isdigit():
+                _os_print("Uso: raid_recover <disco_id>")
+                return True
+            try:
+                fs.require_kernel_mode('raid_recover')
+                _os_print(fs.raid.recover_disk(int(args[0])))
+            except PermissionError as pe:
+                _os_print(pe)
+
+        elif cmd == 'ssd_status':
+            _os_print(fs.ssd.get_status_string())
+
+        elif cmd == 'ssd_write':
+            path = args[0] if args else "/dados/teste.bin"
+            pages = int(args[1]) if len(args) > 1 and args[1].isdigit() else 4
+            fs.ssd.write_pages(path, pages)
+            _os_print(f"{pages} páginas gravadas em SSD para '{path}'. Use 'ssd_status' para visualizar.")
+
+        elif cmd == 'demo2':
+            run_stage2_demo(fs)
+
+        elif cmd == 'demo':
+            run_full_demo(fs)
+
+        # --- COMANDOS ETAPA 1 (Sistema de Arquivos) ---
+        elif cmd == 'mkdir':
+            if not args:
+                _os_print("Uso: mkdir <caminho>")
+                return True
+            try:
+                fs.mkdir(args[0])
+                _os_print(f"Diretório criado: {args[0]}")
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'create':
+            if not args:
+                _os_print("Uso: create <caminho> --size <tamanho>")
+                return True
+            path = args[0]
+            size = 0
+            i = 1
+            while i < len(args):
+                if args[i] == '--size' and i + 1 < len(args):
+                    size = parse_size(args[i + 1])
+                    i += 1
+                i += 1
+            try:
+                created = fs.create_file(path, size)
+                _os_print(f"Arquivo '{created.get_full_path()}' criado com sucesso ({format_size(created.size)}).")
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('read', 'cat', 'read_file'):
+            if not args:
+                _os_print(f"Uso: {cmd} <caminho>")
+                return True
+            try:
+                info = fs.read_file(args[0])
+                _os_print(f"--- [ARQUIVO: {info['path']}] ---")
+                _os_print(f"Proprietário  : {info['owner']} (Grupo: {info['group']}) | Permissões: {info['permissions']}")
+                _os_print(f"Tamanho       : {info['size']} bytes ({info['formatted_size']})")
+                if info['inode_block'] is not None:
+                    _os_print(f"Bloco Inode   : Bloco {info['inode_block']:02d}")
+                blocks_str = ", ".join(f"Bloco {b:02d}" for b in info['data_blocks']) or "Nenhum"
+                _os_print(f"Blocos de Dado: {blocks_str}")
+                _os_print(f"Criptografado : {'SIM' if info['encrypted'] else 'NÃO'}")
+                _os_print(f"Conteúdo      : {info['content']}")
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'update':
+            if not args:
+                _os_print("Uso: update <caminho> --size <novo_tamanho>")
+                return True
+            path = args[0]
+            size = 0
+            i = 1
+            while i < len(args):
+                if args[i] == '--size' and i + 1 < len(args):
+                    size = parse_size(args[i + 1])
+                    i += 1
+                i += 1
+            try:
+                fs.update_file(path, size)
+                _os_print(f"Arquivo '{path}' atualizado com sucesso para {format_size(size)}.")
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('rm', 'delete'):
+            if not args:
+                _os_print("Uso: rm <caminho>")
+                return True
+            try:
+                fs.delete(args[0])
+                _os_print(f"Item '{args[0]}' removido com sucesso.")
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'cd':
+            target = args[0] if args else '/'
+            try:
+                new_p = fs.cd(target)
+                _os_print(f"Diretório atual: {new_p}")
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'pwd':
+            _os_print(fs.pwd())
+
+        elif cmd == 'ls':
+            target = args[0] if args else ''
+            try:
+                items = fs.list_dir(target)
+                if not items:
+                    _os_print("(Diretório vazio)")
+                else:
+                    for it in items:
+                        t = '<DIR>' if it['is_dir'] else '<ARQ>'
+                        crip_tag = ' [CRIP]' if it.get('encrypted') else ''
+                        _os_print(f"  {it.get('permissions', 'rw-r--r--')} {it.get('owner', 'root'):<8} {it.get('group', 'admin'):<8} {t:<6} {it['name']:<20} {it['formatted_size']}{crip_tag}")
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        elif cmd == 'tree':
+            _os_print(fs.get_tree_string())
+
+        elif cmd in ('fs_status', 'status'):
+            _os_print(fs.get_disk_status_string(True))
+
+        elif cmd == 'strategy':
+            if not args:
+                _os_print(f"Estratégia atual: {fs.strategy} (Opções: INDEXED, CONTIGUOUS, LINKED)")
+            else:
+                try:
+                    _os_print(fs.set_strategy(args[0]))
+                except PermissionError as pe:
+                    _os_print(pe)
+                except Exception as e:
+                    _os_print(f"[ERRO]: {e}")
+
+        elif cmd in ('compact', 'defrag'):
+            try:
+                _os_print(fs.compact_disk())
+            except PermissionError as pe:
+                _os_print(pe)
+            except Exception as e:
+                _os_print(f"[ERRO]: {e}")
+
+        else:
+            _os_print(f"Comando desconhecido: '{cmd}'. Digite 'help' para ajuda.")
+
+    except Exception as e:
+        _os_print(f"[ERRO]: {e}")
+
+    return True
+
+
+def start_cli():
+    fs = FileSystem()
+    fs.init_stage3_sample_files()
+    print_kernel_boot()
+    print(get_os_dashboard(fs))
 
     while True:
         try:
-            line = input(f"simulador:{fs.pwd()}> ").strip()
+            line = input(format_os_prompt(fs)).strip()
             if not line:
                 continue
-
-            parts = shlex.split(line)
-            cmd = parts[0].lower()
-            args = parts[1:]
-
-            if cmd in ('exit', 'quit'):
-                print("Encerrando simulador...")
+            if not execute_cli_line(fs, line):
                 break
+        except EOFError:
+            print()
+            break
+        except KeyboardInterrupt:
+            print()
+            _os_print("Use 'exit' para desligar o ModularOS.")
 
-            elif cmd == 'help':
-                print(banner)
-
-            # --- COMANDOS ETAPA 3 (Segurança e Proteção) ---
-            elif cmd == 'login':
-                user_arg = None
-                pass_arg = None
-                i = 0
-                while i < len(args):
-                    if args[i] == '--user' and i + 1 < len(args):
-                        user_arg = args[i + 1]
-                        i += 1
-                    elif args[i] == '--password' and i + 1 < len(args):
-                        pass_arg = args[i + 1]
-                        i += 1
-                    elif not args[i].startswith('-'):
-                        if not user_arg:
-                            user_arg = args[i]
-                        elif not pass_arg:
-                            pass_arg = args[i]
-                    i += 1
-                if not user_arg:
-                    print("Uso: login --user <usuario> [--password <senha>]")
-                    continue
-                if not pass_arg:
-                    try:
-                        import getpass
-                        pass_arg = getpass.getpass("Senha: ")
-                    except Exception:
-                        pass_arg = input("Senha: ")
-                try:
-                    res = fs.login(user_arg, pass_arg)
-                    print(res)
-                except PermissionError as pe:
-                    print(pe)
-
-            elif cmd == 'logout':
-                print(fs.logout())
-
-            elif cmd == 'whoami':
-                print(fs.whoami())
-
-            elif cmd == 'chmod':
-                if len(args) < 2:
-                    print("Uso: chmod <permissao> <caminho> (ex: chmod 750 /sistema/config.sys)")
-                    continue
-                mode = args[0]
-                path = args[1]
-                try:
-                    print(fs.chmod(path, mode))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'chown':
-                if len(args) < 2:
-                    print("Uso: chown <usuario>[:<grupo>] <caminho>")
-                    continue
-                target_owner = args[0]
-                path = args[1]
-                new_grp = None
-                if ':' in target_owner:
-                    target_owner, new_grp = target_owner.split(':', 1)
-                try:
-                    print(fs.chown(path, target_owner, new_grp))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'encrypt_file':
-                path = None
-                key = None
-                i = 0
-                while i < len(args):
-                    if args[i] == '--key' and i + 1 < len(args):
-                        key = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--key='):
-                        key = args[i].split('=', 1)[1]
-                    elif not args[i].startswith('-'):
-                        if not path:
-                            path = args[i]
-                        elif not key:
-                            key = args[i]
-                    i += 1
-                if not path or not key:
-                    print("Uso: encrypt_file <caminho> --key <chave>")
-                    continue
-                try:
-                    print(fs.encrypt_file(path, key))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'decrypt_file':
-                path = None
-                key = None
-                i = 0
-                while i < len(args):
-                    if args[i] == '--key' and i + 1 < len(args):
-                        key = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--key='):
-                        key = args[i].split('=', 1)[1]
-                    elif not args[i].startswith('-'):
-                        if not path:
-                            path = args[i]
-                        elif not key:
-                            key = args[i]
-                    i += 1
-                if not path or not key:
-                    print("Uso: decrypt_file <caminho> --key <chave>")
-                    continue
-                try:
-                    print(fs.decrypt_file(path, key))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('antivirus_scan', 'scan'):
-                target_p = args[0] if args else '/'
-                try:
-                    print(fs.antivirus_scan(target_p))
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'tamper_block':
-                if not args or not args[0].isdigit():
-                    print("Uso: tamper_block <bloco_id> [novo_conteudo]")
-                    continue
-                b_id = int(args[0])
-                raw_d = args[1] if len(args) > 1 else "DADO_ADULTERADO_DIRETAMENTE"
-                try:
-                    print(fs.tamper_block(b_id, raw_d))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'infect_file':
-                if not args:
-                    print("Uso: infect_file <caminho> [assinatura]")
-                    continue
-                p = args[0]
-                sig = args[1] if len(args) > 1 else 'TROJAN_PAYLOAD'
-                try:
-                    print(fs.infect_file(p, sig))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'useradd':
-                if not args:
-                    print("Uso: useradd <usuario> [--group <grupo>] [--password <senha>]")
-                    continue
-                usr = args[0]
-                grp = 'users'
-                pwd = '123'
-                i = 1
-                while i < len(args):
-                    if args[i] == '--group' and i + 1 < len(args):
-                        grp = args[i + 1]
-                        i += 1
-                    elif args[i] == '--password' and i + 1 < len(args):
-                        pwd = args[i + 1]
-                        i += 1
-                    i += 1
-                try:
-                    print(fs.useradd(usr, pwd, grp))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'groupadd':
-                if not args:
-                    print("Uso: groupadd <grupo>")
-                    continue
-                try:
-                    print(fs.groupadd(args[0]))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'users':
-                print(fs.get_users_status_string())
-
-            elif cmd in ('audit_log', 'audit'):
-                print(fs.get_audit_log_string())
-
-            elif cmd == 'demo3':
-                run_stage3_demo(fs)
-
-            # --- COMANDOS ETAPA 4 E 5 (Memória, Processos, Concorrência & Escalonamento) ---
-            elif cmd in ('create_process', 'create_proc'):
-                name = None
-                size = 0
-                ptype = 'normal'
-                burst = None
-                priority = 1
-                syscall = None
-                i = 0
-                while i < len(args):
-                    if args[i] == '--name' and i + 1 < len(args):
-                        name = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--name='):
-                        name = args[i].split('=', 1)[1]
-                    elif args[i] == '--size' and i + 1 < len(args):
-                        size = parse_size(args[i + 1])
-                        i += 1
-                    elif args[i].startswith('--size='):
-                        size = parse_size(args[i].split('=', 1)[1])
-                    elif args[i] == '--type' and i + 1 < len(args):
-                        ptype = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--type='):
-                        ptype = args[i].split('=', 1)[1]
-                    elif args[i] == '--burst' and i + 1 < len(args):
-                        raw_b = re.sub(r'[^0-9]', '', args[i + 1])
-                        burst = int(raw_b) if raw_b else 0
-                        i += 1
-                    elif args[i].startswith('--burst='):
-                        raw_b = re.sub(r'[^0-9]', '', args[i].split('=', 1)[1])
-                        burst = int(raw_b) if raw_b else 0
-                    elif args[i] == '--priority' and i + 1 < len(args):
-                        priority = int(args[i + 1])
-                        i += 1
-                    elif args[i].startswith('--priority='):
-                        priority = int(args[i].split('=', 1)[1])
-                    elif args[i] == '--syscall' and i + 1 < len(args):
-                        syscall = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--syscall='):
-                        syscall = args[i].split('=', 1)[1]
-                    elif not args[i].startswith('-'):
-                        if not name:
-                            name = args[i]
-                        elif size == 0:
-                            size = parse_size(args[i])
-                        else:
-                            ptype = args[i]
-                    i += 1
-                if burst is not None and size <= 0:
-                    size = 10 * 1024
-                if not name or size <= 0:
-                    print("Uso: create_process --name <nome> [--size <tam>] [--type <critical|normal>] [--burst <N>ms] [--priority <N>] [--syscall <spec>]")
-                    continue
-                try:
-                    print(fs.create_process(name, size, ptype, burst_ms=burst, priority=priority, syscall_spec=syscall))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('terminate_process', 'kill_process', 'kill_proc'):
-                name = None
-                i = 0
-                while i < len(args):
-                    if args[i] == '--name' and i + 1 < len(args):
-                        name = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--name='):
-                        name = args[i].split('=', 1)[1]
-                    elif not args[i].startswith('-'):
-                        name = args[i]
-                    i += 1
-                if not name:
-                    print("Uso: terminate_process --name <nome>")
-                    continue
-                try:
-                    print(fs.terminate_process(name))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('translate_address', 'translate'):
-                proc = None
-                page = None
-                i = 0
-                while i < len(args):
-                    if args[i] == '--process' and i + 1 < len(args):
-                        proc = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--process='):
-                        proc = args[i].split('=', 1)[1]
-                    elif args[i] == '--page' and i + 1 < len(args):
-                        page = int(args[i + 1])
-                        i += 1
-                    elif args[i].startswith('--page='):
-                        page = int(args[i].split('=', 1)[1])
-                    elif not args[i].startswith('-'):
-                        if not proc:
-                            proc = args[i]
-                        elif page is None and args[i].isdigit():
-                            page = int(args[i])
-                    i += 1
-                if not proc or page is None:
-                    print("Uso: translate_address --process <nome> --page <n>")
-                    continue
-                try:
-                    print(fs.translate_address(proc, page))
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('execute_step', 'step'):
-                proc = None
-                instr = "LOAD_DATA"
-                i = 0
-                while i < len(args):
-                    if args[i] == '--process' and i + 1 < len(args):
-                        proc = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--process='):
-                        proc = args[i].split('=', 1)[1]
-                    elif args[i] == '--instruction' and i + 1 < len(args):
-                        instr = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--instruction='):
-                        instr = args[i].split('=', 1)[1]
-                    elif not args[i].startswith('-'):
-                        if not proc:
-                            proc = args[i]
-                        else:
-                            instr = args[i]
-                    i += 1
-                if not proc:
-                    print("Uso: execute_step --process <nome> --instruction <instrucao>")
-                    continue
-                try:
-                    print(fs.execute_step(proc, instr))
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('memory_status', 'mem_status', 'mem'):
-                area = None
-                if args:
-                    area = args[0]
-                try:
-                    print(fs.memory_status(area))
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('memory_compact', 'mem_compact'):
-                area = 'reserved'
-                if args:
-                    area = args[0]
-                try:
-                    print(fs.memory_compact(area))
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'demo4':
-                run_stage4_demo(fs)
-
-            # --- COMANDOS ETAPA 5 (Processos, Concorrência e Escalonamento) ---
-            elif cmd in ('run_simulation', 'simulate'):
-                proc = None
-                steps = 3
-                i = 0
-                while i < len(args):
-                    if args[i] == '--process' and i + 1 < len(args):
-                        proc = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--process='):
-                        proc = args[i].split('=', 1)[1]
-                    elif args[i] == '--steps' and i + 1 < len(args):
-                        steps = int(args[i + 1])
-                        i += 1
-                    elif args[i].startswith('--steps='):
-                        steps = int(args[i].split('=', 1)[1])
-                    elif not args[i].startswith('-'):
-                        if not proc:
-                            proc = args[i]
-                        else:
-                            try:
-                                steps = int(args[i])
-                            except ValueError:
-                                pass
-                    i += 1
-                if not proc:
-                    proc = "App_Web"
-                try:
-                    print(fs.run_simulation(process_name=proc, steps=steps))
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('simulate_concurrency', 'concurrency'):
-                try:
-                    print(fs.simulate_concurrency())
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'schedule':
-                algo = "Priority_RR"
-                quantum = 2
-                i = 0
-                while i < len(args):
-                    if args[i] == '--algorithm' and i + 1 < len(args):
-                        algo = args[i + 1]
-                        i += 1
-                    elif args[i].startswith('--algorithm='):
-                        algo = args[i].split('=', 1)[1]
-                    elif args[i] == '--quantum' and i + 1 < len(args):
-                        raw_q = re.sub(r'[^0-9]', '', args[i + 1])
-                        quantum = int(raw_q) if raw_q else 2
-                        i += 1
-                    elif args[i].startswith('--quantum='):
-                        raw_q = re.sub(r'[^0-9]', '', args[i].split('=', 1)[1])
-                        quantum = int(raw_q) if raw_q else 2
-                    i += 1
-                try:
-                    print(fs.schedule(algorithm=algo, quantum_ms=quantum))
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'demo5':
-                run_stage5_demo(fs)
-
-            # --- COMANDOS ETAPA 2 (E/S, Escalonamento & RAID) ---
-            elif cmd == 'write_file':
-                path, content, size, tracks = parse_write_file_cmd(line)
-                if not path:
-                    print("Uso: write_file <caminho> [\"conteudo\"] [--size <tam>] [--tracks <t1,t2,...>]")
-                    continue
-                try:
-                    result = fs.write_file(path, content=content, size_bytes=size, pending_tracks=tracks, test_failure=True)
-                    print(result)
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'disk_schedule':
-                tracks = []
-                head = fs.disk_scheduler.head
-                algo = fs.disk_scheduler.default_algo
-                i = 0
-                while i < len(args):
-                    arg = args[i]
-                    if arg == '--head' and i + 1 < len(args):
-                        head = int(args[i + 1])
-                        i += 1
-                    elif arg == '--algo' and i + 1 < len(args):
-                        algo = args[i + 1].upper()
-                        i += 1
-                    elif not arg.startswith('-'):
-                        clean_tr = arg.replace('[', '').replace(']', '')
-                        for t in clean_tr.split(','):
-                            if t.strip().isdigit():
-                                tracks.append(int(t.strip()))
-                    i += 1
-                if not tracks:
-                    tracks = [98, 183, 37, 122, 14]
-                res = fs.disk_scheduler.schedule(tracks, head=head, algo=algo)
-                print(DiskScheduler.format_output(res))
-
-            elif cmd == 'raid_status':
-                print(fs.raid.get_status_string())
-
-            elif cmd == 'raid_config':
-                if not args:
-                    print(f"Uso: raid_config <raid0|raid1|raid4|raid5> [num_discos] (Atual: {fs.raid.level})")
-                    continue
-                lvl = args[0]
-                n_disks = int(args[1]) if len(args) > 1 and args[1].isdigit() else None
-                try:
-                    fs.require_kernel_mode('raid_config')
-                    fs.raid.set_level(lvl, n_disks)
-                    print(f"Arranjo RAID configurado para: {fs.raid.level} com {fs.raid.num_disks} discos.")
-                except PermissionError as pe:
-                    print(pe)
-
-            elif cmd == 'raid_fail':
-                if not args or not args[0].isdigit():
-                    print("Uso: raid_fail <disco_id>")
-                    continue
-                try:
-                    fs.require_kernel_mode('raid_fail')
-                    print(fs.raid.fail_disk(int(args[0])))
-                except PermissionError as pe:
-                    print(pe)
-
-            elif cmd == 'raid_recover':
-                if not args or not args[0].isdigit():
-                    print("Uso: raid_recover <disco_id>")
-                    continue
-                try:
-                    fs.require_kernel_mode('raid_recover')
-                    print(fs.raid.recover_disk(int(args[0])))
-                except PermissionError as pe:
-                    print(pe)
-
-            elif cmd == 'ssd_status':
-                print(fs.ssd.get_status_string())
-
-            elif cmd == 'ssd_write':
-                path = args[0] if args else "/dados/teste.bin"
-                pages = int(args[1]) if len(args) > 1 and args[1].isdigit() else 4
-                fs.ssd.write_pages(path, pages)
-                print(f"{pages} páginas gravadas em SSD para '{path}'. Use 'ssd_status' para visualizar.")
-
-            elif cmd == 'demo2':
-                run_stage2_demo(fs)
-
-            elif cmd == 'demo':
-                run_full_demo(fs)
-
-            # --- COMANDOS ETAPA 1 (Sistema de Arquivos) ---
-            elif cmd == 'mkdir':
-                if not args:
-                    print("Uso: mkdir <caminho>")
-                    continue
-                try:
-                    fs.mkdir(args[0])
-                    print(f"Diretório criado: {args[0]}")
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'create':
-                if not args:
-                    print("Uso: create <caminho> --size <tamanho>")
-                    continue
-                path = args[0]
-                size = 0
-                i = 1
-                while i < len(args):
-                    if args[i] == '--size' and i + 1 < len(args):
-                        size = parse_size(args[i + 1])
-                        i += 1
-                    i += 1
-                try:
-                    created = fs.create_file(path, size)
-                    print(f"Arquivo '{created.get_full_path()}' criado com sucesso ({format_size(created.size)}).")
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('read', 'cat', 'read_file'):
-                if not args:
-                    print(f"Uso: {cmd} <caminho>")
-                    continue
-                try:
-                    info = fs.read_file(args[0])
-                    print(f"--- [ARQUIVO: {info['path']}] ---")
-                    print(f"Proprietário  : {info['owner']} (Grupo: {info['group']}) | Permissões: {info['permissions']}")
-                    print(f"Tamanho       : {info['size']} bytes ({info['formatted_size']})")
-                    if info['inode_block'] is not None:
-                        print(f"Bloco Inode   : Bloco {info['inode_block']:02d}")
-                    blocks_str = ", ".join(f"Bloco {b:02d}" for b in info['data_blocks']) or "Nenhum"
-                    print(f"Blocos de Dado: {blocks_str}")
-                    print(f"Criptografado : {'SIM' if info['encrypted'] else 'NÃO'}")
-                    print(f"Conteúdo      : {info['content']}")
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'update':
-                if not args:
-                    print("Uso: update <caminho> --size <novo_tamanho>")
-                    continue
-                path = args[0]
-                size = 0
-                i = 1
-                while i < len(args):
-                    if args[i] == '--size' and i + 1 < len(args):
-                        size = parse_size(args[i + 1])
-                        i += 1
-                    i += 1
-                try:
-                    fs.update_file(path, size)
-                    print(f"Arquivo '{path}' atualizado com sucesso para {format_size(size)}.")
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd in ('rm', 'delete'):
-                if not args:
-                    print("Uso: rm <caminho>")
-                    continue
-                try:
-                    fs.delete(args[0])
-                    print(f"Item '{args[0]}' removido com sucesso.")
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'cd':
-                target = args[0] if args else '/'
-                try:
-                    new_p = fs.cd(target)
-                    print(f"Diretório atual: {new_p}")
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'pwd':
-                print(fs.pwd())
-
-            elif cmd == 'ls':
-                target = args[0] if args else ''
-                try:
-                    items = fs.list_dir(target)
-                    if not items:
-                        print("(Diretório vazio)")
-                    else:
-                        for it in items:
-                            t = '<DIR>' if it['is_dir'] else '<ARQ>'
-                            crip_tag = ' [CRIP]' if it.get('encrypted') else ''
-                            print(f"  {it.get('permissions', 'rw-r--r--')} {it.get('owner', 'root'):<8} {it.get('group', 'admin'):<8} {t:<6} {it['name']:<20} {it['formatted_size']}{crip_tag}")
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            elif cmd == 'tree':
-                print(fs.get_tree_string())
-
-            elif cmd in ('fs_status', 'status'):
-                print(fs.get_disk_status_string(True))
-
-            elif cmd == 'strategy':
-                if not args:
-                    print(f"Estratégia atual: {fs.strategy} (Opções: INDEXED, CONTIGUOUS, LINKED)")
-                else:
-                    try:
-                        print(fs.set_strategy(args[0]))
-                    except PermissionError as pe:
-                        print(pe)
-                    except Exception as e:
-                        print(f"[ERRO]: {e}")
-
-            elif cmd in ('compact', 'defrag'):
-                try:
-                    print(fs.compact_disk())
-                except PermissionError as pe:
-                    print(pe)
-                except Exception as e:
-                    print(f"[ERRO]: {e}")
-
-            else:
-                print(f"Comando desconhecido: '{cmd}'. Digite 'help' para ajuda.")
-
-        except Exception as e:
-            print(f"[ERRO]: {e}")
 
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] in ('demo', '--demo'):
         fs = FileSystem()
         run_full_demo(fs)
+    elif len(sys.argv) > 1 and sys.argv[1] in ('demo1', '--demo1'):
+        fs = FileSystem()
+        run_stage1_demo(fs)
     elif len(sys.argv) > 1 and sys.argv[1] in ('demo2', '--demo2'):
         fs = FileSystem()
         run_stage2_demo(fs)

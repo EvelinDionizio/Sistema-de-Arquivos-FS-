@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simulador de Sistema Operacional Modular — Evelin Dionizio &amp; Pedro Henrique</title>
+  <style>
+    :root {
+      --bg-outer: #070b14;
+      --bg-slide: #0f172a;
+      --bg-card: #162033;
+      --bg-term: #090e1a;
+      --border: #263552;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --evelin: #ec4899;
+      --pedro: #06b6d4;
+    }
+
+    html[data-theme="light"] {
+      --bg-outer: #e2e8f0;
+      --bg-slide: #ffffff;
+      --bg-card: #f8fafc;
+      --bg-term: #0f172a;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --green: #16a34a;
+      --amber: #d97706;
+      --red: #dc2626;
+      --evelin: #db2777;
+      --pedro: #0891b2;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', Inter, system-ui, -apple-system, sans-serif;
+      background: var(--bg-outer);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      user-select: none;
+    }
+
+    .deck {
+      width: 100%;
+      max-width: 1240px;
+      aspect-ratio: 16 / 9;
+      min-height: 620px;
+      background: var(--bg-slide);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .top-bar-accent {
+      height: 6px;
+      width: 100%;
+      background: linear-gradient(90deg, var(--evelin), #8b5cf6);
+      transition: background 0.3s ease;
+    }
+
+    .slide-header {
+      padding: 32px 48px 20px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-tag {
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .slide-title {
+      font-size: 30px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.18;
+    }
+
+    .slide-subtitle {
+      font-size: 15px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    .presenter-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-size: 13.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--evelin);
+    }
+
+    .slide-body {
+      flex: 1;
+      padding: 28px 48px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 20px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1.05fr; gap: 22px; align-items: stretch; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
+    .grid-7 { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; }
+    .grid-8 { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .card-title {
+      font-size: 15.5px;
+      font-weight: 800;
+      color: var(--accent);
+      margin-bottom: 12px;
+    }
+
+    .list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .list li {
+      font-size: 14.5px;
+      line-height: 1.5;
+      padding-left: 18px;
+      position: relative;
+    }
+
+    .list li::before {
+      content: "•";
+      position: absolute;
+      left: 2px;
+      color: var(--accent);
+      font-weight: 900;
+    }
+
+    code {
+      font-family: 'Cascadia Code', Consolas, monospace;
+      font-size: 12.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+    }
+
+    .term-box {
+      background: var(--bg-term);
+      border: 1px solid #293548;
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .term-bar {
+      padding: 9px 14px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid #293548;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      color: #94a3b8;
+    }
+
+    .mac-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+    .term-pre {
+      padding: 16px 18px;
+      font-family: 'Cascadia Code', Consolas, monospace;
+      font-size: 12.8px;
+      line-height: 1.55;
+      color: #e2e8f0;
+      white-space: pre;
+      overflow-x: auto;
+    }
+
+    .c-cmd { color: #38bdf8; font-weight: 700; }
+    .c-ok  { color: #4ade80; font-weight: 700; }
+    .c-wrn { color: #fbbf24; font-weight: 700; }
+    .c-err { color: #f87171; font-weight: 700; }
+
+    .blk {
+      padding: 12px 6px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      text-align: center;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .blk.inode { border-color: #a855f7; background: rgba(168, 85, 247, 0.16); }
+    .blk.data  { border-color: #38bdf8; background: rgba(56, 189, 248, 0.16); }
+    .blk.frag  { border-color: #f59e0b; background: rgba(245, 158, 11, 0.16); }
+    .blk.free  { opacity: 0.45; }
+
+    .kpi {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      text-align: center;
+    }
+
+    .kpi-val {
+      font-size: 28px;
+      font-weight: 900;
+      color: var(--accent);
+    }
+
+    .kpi-lbl {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .slide-footer {
+      padding: 14px 48px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .nav-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .icon-btn {
+      background: var(--bg-card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 11px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .icon-btn:hover { border-color: var(--accent); }
+
+    @media print {
+      body { background: #fff; padding: 0; display: block; }
+      .nav-group { display: none !important; }
+      .deck {
+        box-shadow: none !important;
+        border: 1px solid #cbd5e1 !important;
+        page-break-after: always;
+        margin-bottom: 16px;
+        max-width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div id="printContainer" style="width:100%;display:flex;justify-content:center;">
+    <section class="deck" id="deck">
+      <div class="top-bar-accent" id="accentBar"></div>
+
+      <header class="slide-header">
+        <div>
+          <div class="section-tag" id="slideSection"></div>
+          <h1 class="slide-title" id="slideTitle"></h1>
+          <p class="slide-subtitle" id="slideSubtitle"></p>
+        </div>
+        <div class="presenter-pill">
+          <span class="dot" id="presenterDot"></span>
+          <span id="presenterName"></span>
+        </div>
+      </header>
+
+      <main class="slide-body" id="slideBody"></main>
+
+      <footer class="slide-footer">
+        <div>Sistemas Operacionais • Prof. Douglas Veras e Silva — Evelin Dionizio &amp; Pedro Henrique</div>
+        <div class="nav-group">
+          <button class="icon-btn" id="btnPrev" title="Anterior (←)">‹</button>
+          <span id="slideCounter" style="font-family:Consolas,monospace;font-weight:700;min-width:56px;text-align:center;">01 / 18</span>
+          <button class="icon-btn" id="btnNext" title="Próximo (→)">›</button>
+          <button class="icon-btn" id="btnTheme" title="Tema Claro/Escuro">◐</button>
+          <button class="icon-btn" id="btnFS" title="Tela Cheia (F)">⛶</button>
+          <button class="icon-btn" id="btnPDF" title="Exportar PDF">PDF</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <script>
+    const SLIDES = [
+      {
+        section: "Apresentação do Projeto",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Simulador de Sistema Operacional Modular",
+        subtitle: "Infraestrutura integrada em 5 etapas: do armazenamento físico à execução concorrente na CPU",
+        html: `
+          <div class="grid-5">
+            <div class="card"><div class="card-title">01 • Arquivos</div><p style="font-size:13px;color:var(--muted);">Árvore CRUD, blocos de 4 KB, i-nodes e fragmentação.</p></div>
+            <div class="card"><div class="card-title">02 • E/S &amp; RAID</div><p style="font-size:13px;color:var(--muted);">Braço SSTF/SCAN, RAID 5 XOR e SSD Wear Leveling.</p></div>
+            <div class="card"><div class="card-title">03 • Segurança</div><p style="font-size:13px;color:var(--muted);">Dual Mode, SHA-256 + Salt, matriz ACL e integridade.</p></div>
+            <div class="card"><div class="card-title">04 • Memória</div><p style="font-size:13px;color:var(--muted);">RAM híbrida (fixa + paginada), Swap e algoritmo LRU.</p></div>
+            <div class="card"><div class="card-title">05 • Processos</div><p style="font-size:13px;color:var(--muted);">Ciclo de 5 estados, Syscalls, Mutex e Priority_RR.</p></div>
+          </div>
+          <div class="grid-3">
+            <div class="kpi"><div class="kpi-val" style="font-size:20px;">Evelin &amp; Pedro</div><div class="kpi-lbl">Desenvolvimento &amp; Arquitetura</div></div>
+            <div class="kpi"><div class="kpi-val" style="font-size:20px;">Python 3 &amp; Node.js</div><div class="kpi-lbl">Implementação Nativa (Zero Libs)</div></div>
+            <div class="kpi"><div class="kpi-val" style="font-size:20px;color:var(--green);">23 / 23 Testes</div><div class="kpi-lbl">Validação Automatizada (100%)</div></div>
+          </div>
+        `
+      },
+      {
+        section: "Arquitetura do Sistema",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Integração Modular entre os 5 Subsistemas",
+        subtitle: "Comunicação transversal controlada pelo núcleo FileSystem",
+        html: `
+          <div class="grid-5" style="text-align:center;">
+            <div class="card" style="padding:14px;"><strong>CLI / Syscalls</strong><span style="font-size:12px;color:var(--muted);margin-top:4px;">Entrada de Comandos</span></div>
+            <div class="card" style="padding:14px;"><strong>Segurança</strong><span style="font-size:12px;color:var(--muted);margin-top:4px;">Kernel Mode &amp; ACL</span></div>
+            <div class="card" style="padding:14px;"><strong>MemoryManager</strong><span style="font-size:12px;color:var(--muted);margin-top:4px;">Reservada &amp; Paginada</span></div>
+            <div class="card" style="padding:14px;"><strong>Escalonador</strong><span style="font-size:12px;color:var(--muted);margin-top:4px;">Priority_RR &amp; Mutex</span></div>
+            <div class="card" style="padding:14px;"><strong>Armazenamento</strong><span style="font-size:12px;color:var(--muted);margin-top:4px;">Blocos • RAID • SSD</span></div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Integrações Transversais Implementadas</div>
+              <ul class="list">
+                <li><strong>Segurança × Memória/Disco:</strong> Processos <code>critical</code>, compactação e gerência de RAID exigem execução em <code>MODO_KERNEL</code>.</li>
+                <li><strong>Memória Virtual × Armazenamento:</strong> Na ocorrência de <em>Page Fault</em> com RAM cheia, o algoritmo <strong>LRU</strong> move páginas inativas para o <em>Swap</em> em disco.</li>
+                <li><strong>Arquivos × E/S:</strong> Operações de escrita validam a ACL, cifram blocos, ordenam trilhas no HD e calculam paridade <code>XOR</code> no RAID 5.</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="card-title">Fidelidade Algorítmica</div>
+              <ul class="list">
+                <li><strong>Zero Dependências Externas:</strong> Estruturas, hashing SHA-256, cifra CTR e escalonadores escritos sobre a biblioteca padrão.</li>
+                <li><strong>Arquitetura Espelhada:</strong> Módulos equivalentes em <code>simulator.py</code> e <code>simulator.js</code>.</li>
+                <li><strong>Rastreabilidade Exata:</strong> Contabilização determinística de bytes, trilhas de disco, molduras e milissegundos de CPU.</li>
+              </ul>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 1 • Sistema de Arquivos",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Hierarquia em Árvore (FSNode) e Operações CRUD",
+        subtitle: "Navegação por diretórios absolutos/relativos e manipulação dinâmica de arquivos",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Estrutura de Diretórios e Metadados</div>
+              <ul class="list">
+                <li>Cada diretório ou arquivo é instanciado como um nó <code>FSNode</code> contendo referência ao pai (<code>parent</code>), mapa de filhos, tamanho, permissões e blocos alocados.</li>
+                <li><strong>Resolução de Caminhos:</strong> Suporte integral a caminhos absolutos (<code>/sistema/logs/app.log</code>) e relativos (<code>../</code>, <code>cd</code>, <code>pwd</code>, <code>ls</code>, <code>tree</code>).</li>
+                <li><strong>Ciclo CRUD:</strong> Comandos <code>mkdir</code>, <code>create</code>, <code>read</code>, <code>update</code> (redimensionamento de blocos) e <code>rm</code> (liberação recursiva).</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; simulator — tree</div>
+              <pre class="term-pre"><span class="c-cmd">&gt; mkdir /sistema/logs</span>
+<span class="c-cmd">&gt; create /sistema/logs/app.log --size 10KB</span>
+<span class="c-cmd">&gt; tree</span>
+
+<span class="c-ok">[ÁRVORE DO SISTEMA DE ARQUIVOS]</span>
+/
+├── sistema/ [DIR]
+│   ├── config.sys (4 KB) [ARQ]
+│   └── logs/ [DIR]
+│       └── app.log (10 KB) [ARQ]
+└── home/ [DIR]
+    └── carlos/ [DIR]
+        └── segredo.txt (4 KB) [ARQ]</pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 1 • Sistema de Arquivos",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Alocação Física de Blocos: Indexada, Contígua e Encadeada",
+        subtitle: "Disco físico simulado de 64 KB estruturado em 16 blocos de 4 KB (SimulatedDisk)",
+        html: `
+          <div class="card" style="padding:16px 20px;">
+            <div class="card-title" style="margin-bottom:10px;">Mapa de Blocos — <code>app.log</code> (10 KB) sob Alocação Indexada</div>
+            <div class="grid-8">
+              <div class="blk inode">Bloco 00<br>INODE '/'</div>
+              <div class="blk inode">Bloco 01<br>INODE app</div>
+              <div class="blk data">Bloco 02<br>4096 B</div>
+              <div class="blk data">Bloco 03<br>4096 B</div>
+              <div class="blk frag">Bloco 04<br>2048 B</div>
+              <div class="blk free">Bloco 05<br>LIVRE</div>
+              <div class="blk free">Bloco 06<br>LIVRE</div>
+              <div class="blk free">B07..B15<br>LIVRES</div>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="card"><div class="card-title">Indexada (i-node)</div><p style="font-size:13.5px;color:var(--muted);">Bloco de índice dedicado armazena os ponteiros <code>[02, 03, 04]</code>, eliminando fragmentação externa.</p></div>
+            <div class="card"><div class="card-title">Contígua</div><p style="font-size:13.5px;color:var(--muted);">Exige sequência adjacente de blocos livres; leitura rápida, porém sujeita a lacunas externas.</p></div>
+            <div class="card"><div class="card-title">Encadeada (Linked)</div><p style="font-size:13.5px;color:var(--muted);">Cada bloco de dados mantém ponteiro <code>next_block</code> formando uma lista encadeada no disco.</p></div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 1 • Sistema de Arquivos",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Análise de Fragmentação e Rotina de Compactação",
+        subtitle: "Cálculo de desperdício interno por bloco e desfragmentação física do armazenamento",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Diagnóstico Físico de Armazenamento</div>
+              <ul class="list">
+                <li><strong>Fragmentação Interna (2.048 Bytes):</strong> O arquivo <code>app.log</code> possui 10 KB (10.240 B) e exige 3 blocos de 4 KB (12.288 B), gerando <strong>50% de sobra interna</strong> no Bloco 04.</li>
+                <li><strong>Fragmentação Externa:</strong> Na alocação contígua, remoções intercaladas impedem novas alocações maiores que a maior lacuna contígua.</li>
+                <li><strong>Desfragmentação (<code>compact</code>):</strong> Realoca blocos ocupados para o início do disco e unifica o espaço livre ao final.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; fs_status --details</div>
+              <pre class="term-pre"><span class="c-ok">--- RELATÓRIO DE FRAGMENTAÇÃO ---</span>
+Tamanho Real do Arquivo 'app.log': 10240 bytes (10 KB)
+Espaço Alocado no Disco          : 12288 bytes (3 blocos)
+<span class="c-wrn">Fragmentação Interna             : 2048 bytes (50% no Bloco 04)</span>
+Fragmentação Externa             : 0 bytes
+Necessidade de Compactação       : NÃO (i-node indexado)</pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 2 • Entrada/Saída & Armazenamento",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Escalonamento do Braço de Disco Mecânico (HDD)",
+        subtitle: "Minimização de deslocamento sobre a fila [98, 183, 37, 122, 14] a partir da Trilha 53",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Comparativo de Algoritmos Implementados</div>
+              <ul class="list">
+                <li><strong>SSTF (Shortest Seek Time First):</strong> Seleciona sempre a requisição mais próxima da posição atual → <strong>208 trilhas</strong>.</li>
+                <li><strong>SCAN (Elevador):</strong> Percorre até o extremo da superfície (199) antes de inverter o sentido → <strong>331 trilhas</strong>.</li>
+                <li><strong>C-SCAN (Circular SCAN):</strong> Atende em sentido único, retornando ao cilindro 0 → <strong>382 trilhas</strong>.</li>
+                <li><strong>FCFS (First-Come, First-Served):</strong> Atendimento estrito por chegada sem otimização → <strong>469 trilhas</strong>.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; disk_schedule — SSTF</div>
+              <pre class="term-pre">Posição atual da cabeça de leitura: Trilha 53
+
+<span class="c-ok">--- ESCALONAMENTO DE DISCO: SSTF ---</span>
+Ordem de Atendimento:
+<span class="c-wrn">53 -&gt; 37 -&gt; 14 -&gt; 98 -&gt; 122 -&gt; 183</span>
+
+Deslocamento da Cabeça:
+|53-37| + |37-14| + |14-98| + |98-122| + |122-183|
+Total de Movimento: 16 + 23 + 84 + 24 + 61 = <span class="c-ok">208 trilhas</span></pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 2 • Entrada/Saída & Armazenamento",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Tolerância a Falhas com Arranjos RAID e Paridade XOR",
+        subtitle: "Suporte a RAID 0, 1, 4 e RAID 5 com reconstrução transparente de disco falho",
+        html: `
+          <div class="grid-3">
+            <div class="card"><div class="card-title">Disco Físico 1</div><p style="font-size:14px;"><code>Bloco 01: Parte 1 (4 KB)</code></p><span style="font-size:12px;color:var(--green);margin-top:6px;font-weight:700;">ONLINE</span></div>
+            <div class="card" style="border-color:var(--red);"><div class="card-title" style="color:var(--red);">Disco Físico 2 (Falha)</div><p style="font-size:14px;"><code>Bloco 02: Parte 2 (4 KB)</code></p><span style="font-size:12px;color:var(--amber);margin-top:6px;font-weight:700;">RECUPERADO VIA XOR</span></div>
+            <div class="card"><div class="card-title">Disco Físico 3</div><p style="font-size:14px;"><code>PARIDADE: XOR(B01, B02)</code></p><span style="font-size:12px;color:var(--muted);margin-top:6px;font-weight:700;">PARIDADE ROTATIVA</span></div>
+          </div>
+          <div class="term-box">
+            <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; write_file /dados/planilha.csv --size 8KB</div>
+            <pre class="term-pre">Arranjo Ativo: RAID 5 (3 Discos Físicos, Blocos de 4 KB)
+Disco 1: [Bloco 01: Part 1 (4 KB)] | Disco 2: [Bloco 02: Part 2 (4 KB)] | Disco 3: [PARIDADE: XOR(Bloco 01, Bloco 02)]
+
+<span class="c-err">* Falha forçada no Disco 2!</span>
+<span class="c-ok">* Recuperação do Bloco 02 via operação XOR: (Disco 1 XOR Disco 3) -&gt; Reconstrução [OK]</span></pre>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 2 • Entrada/Saída & Armazenamento",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Gerenciamento de SSD (NAND Flash), FTL e Wear Leveling",
+        subtitle: "Mapeamento Out-of-Place e homogeneização de ciclos P/E nas células Flash",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Subsistema <code>SSDManager</code></div>
+              <ul class="list">
+                <li><strong>Acesso Eletrônico:</strong> Sem latência rotacional ou braço mecânico; organização em páginas de 4 KB e blocos de apagamento.</li>
+                <li><strong>Escrita Out-of-Place (FTL):</strong> Atualizações alocam nova página <strong>Livre [L]</strong>, marcam a página anterior como <strong>Inválida [I]</strong> e atualizam a tabela FTL.</li>
+                <li><strong>Wear Leveling &amp; Garbage Collection:</strong> Balanceia os ciclos de escrita/apagamento (P/E), preservando a vida útil uniforme do SSD.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; ssd_status</div>
+              <pre class="term-pre">=== GERENCIAMENTO SSD (NAND FLASH) E WEAR LEVELING ===
+Bloco 00 [Ciclos P/E: 00] Páginas: <span class="c-wrn">[I] [I]</span> <span class="c-ok">[V] [V]</span> | 100%
+Bloco 01 [Ciclos P/E: 00] Páginas: <span class="c-ok">[V] [V]</span> [L] [L] | 100%
+Bloco 02 [Ciclos P/E: 00] Páginas: [L] [L] [L] [L] | 100%
+
+Desvio de Desgaste (Delta Max-Min): <span class="c-ok">0 ciclos</span>
+Diagnóstico: <span class="c-ok">DESGASTE UNIFORME ENTRE BLOCOS</span></pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 3 • Segurança e Proteção",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Modos de Privilégio e Autenticação com SHA-256 + Salt",
+        subtitle: "Separação estrita entre MODO_USUARIO e MODO_KERNEL e proteção de credenciais",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Privilégios e Modos de Execução</div>
+              <ul class="list">
+                <li><strong><code>MODO_USUARIO</code>:</strong> Sessões de usuários padrão (ex.: <code>carlos:devs</code>), restritas à política ACL e impedidas de executar instruções críticas.</li>
+                <li><strong><code>MODO_KERNEL</code> (Root):</strong> Superusuário habilitado a realizar desfragmentação, gerência de RAID, compactação de RAM e criação de processos críticos.</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="card-title">Autenticação com Salt + Hashing SHA-256</div>
+              <ul class="list">
+                <li>Credenciais nunca são gravadas em texto puro no gerenciador <code>UserManager</code>.</li>
+                <li>Cada conta recebe um <strong>Salt aleatório individual</strong> concatenado à senha antes do resumo criptográfico <code>SHA-256</code>, neutralizando <em>Rainbow Tables</em>.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="term-box">
+            <pre class="term-pre" style="padding:12px 18px;"><span class="c-cmd">&gt; login --user carlos</span>   ➔   <span class="c-ok">Autenticado com sucesso.</span> Usuário: 'carlos' | Grupo: 'devs' | Modo: <span class="c-wrn">MODO_USUARIO</span></pre>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 3 • Segurança e Proteção",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Matriz de Controle de Acesso (ACL) e Trilha de Auditoria",
+        subtitle: "Modelo rwx para Proprietário, Grupo e Outros e registro automático de incidentes",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Verificação de ACL: <code>rwxr-x--- (750)</code></div>
+              <ul class="list">
+                <li><strong>Proprietário (<code>root</code> → 7):</strong> Leitura, escrita e execução (<code>rwx</code>).</li>
+                <li><strong>Grupo (<code>admin</code> → 5):</strong> Leitura e execução (<code>r-x</code>).</li>
+                <li><strong>Outros (<code>carlos / devs</code> → 0):</strong> Acesso integralmente bloqueado (<code>---</code>).</li>
+                <li><strong>Auditoria (<code>audit_log</code>):</strong> Qualquer tentativa não autorizada é recusada e registrada com timestamp e identidade do autor.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; read_file /sistema/config.sys</div>
+              <pre class="term-pre">[SISTEMA DE SEGURANÇA - VERIFICAÇÃO DE ACL]
+Objeto      : /sistema/config.sys
+Proprietário: root (Grupo: admin)
+Permissões  : <span class="c-wrn">rwxr-x--- (750)</span>
+Ação Pedida : LEITURA por 'carlos' (Grupo: devs)
+
+<span class="c-err">[NEGADO]: 'carlos' não possui permissão de leitura!</span>
+Tentativa não autorizada registrada nos logs do sistema.</pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 3 • Segurança e Proteção",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Criptografia em Repouso e Varredura de Integridade",
+        subtitle: "Cifragem dos blocos físicos do disco e detecção de adulterações por Hash SHA-256",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Confidencialidade e Integridade Física</div>
+              <ul class="list">
+                <li><strong>Dados em Repouso (<code>encrypt_file</code>):</strong> Cifra o conteúdo com fluxo <code>HMAC-SHA256 CTR</code> antes da persistência nos blocos físicos do disco.</li>
+                <li><strong>Auditoria de Hashes (<code>antivirus_scan</code>):</strong> Recalcula o hash de cada bloco físico e compara ao registro oficial, detectando adulterações diretas (<code>tamper_block</code>).</li>
+                <li><strong>Motor de Assinaturas:</strong> Identifica padrões maliciosos de <em>Trojans, Ransomwares e Rootkits</em>.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; encrypt_file &amp; antivirus_scan</div>
+              <pre class="term-pre"><span class="c-cmd">&gt; encrypt_file /home/carlos/segredo.txt --key "MinhaChave123"</span>
+Blocos físicos: "0x8F4A12B... (Encrypted Ciphertext)"
+
+<span class="c-cmd">&gt; antivirus_scan /</span>
+- /home/carlos/segredo.txt : <span class="c-ok">[OK - Criptografado e Íntegro]</span>
+- /sistema/logs/app.log    : <span class="c-err">[ALERTA] Hash difere do oficial!</span>
+Resultado: Possível modificação direta não autorizada.</pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 4 • Gerenciamento de Memória",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Alocação Híbrida: Área Reservada Contígua e Compactação",
+        subtitle: "Região estática de 4 MB exclusiva para Kernel/Processos Críticos e unificação de lacunas",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Região Reservada da RAM Física (4 MB)</div>
+              <ul class="list">
+                <li>Alocação contígua fixa para o Núcleo Base (<code>0.0–1.0 MB</code>) e drivers <code>critical</code> sem paginação.</li>
+                <li><strong>Fragmentação Externa:</strong> O encerramento de <code>Kernel_NetDriver</code> cria 2 lacunas separadas de 1 MB (2 MB livres totais, porém incapazes de atender 1.5 MB contíguos).</li>
+                <li><strong>Compactação (<code>memory_compact</code>):</strong> Desloca <code>CryptoEngine</code> para <code>[1.5–2.0 MB]</code>, consolidando <strong>2048 KB contíguos</strong>.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; memory_status &amp; memory_compact</div>
+              <pre class="term-pre">[0.0 - 1.0 MB] : Núcleo Base do SO    (1024 KB) [OCUPADO]
+[1.0 - 1.5 MB] : Kernel_DiskDriver    (512 KB)  [OCUPADO]
+<span class="c-wrn">[1.5 - 2.5 MB] : FRAGMENTO LIVRE 1    (1024 KB) [LACUNA]</span>
+[2.5 - 3.0 MB] : Kernel_CryptoEngine  (512 KB)  [OCUPADO]
+<span class="c-wrn">[3.0 - 4.0 MB] : FRAGMENTO LIVRE 2    (1024 KB) [LACUNA]</span>
+
+<span class="c-cmd">&gt; memory_compact --reserved</span>
+CryptoEngine: [2.5 a 3.0 MB] -&gt; Ajustado p/ [1.5 a 2.0 MB]
+<span class="c-ok">[2.0 - 4.0 MB] : Bloco Livre Contíguo (2048 KB) [LIVRE]</span></pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 4 • Gerenciamento de Memória",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Memória Virtual Paginada sob Demanda (Demand Paging)",
+        subtitle: "Fatiamento de processos comuns em páginas de 4 KB e cálculo de fragmentação interna",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Tabela de Páginas (<code>PageTableEntry</code>)</div>
+              <ul class="list">
+                <li><strong>Cálculo Lógico:</strong> <code>App_Navegador</code> (10 KB) dividido em páginas de 4 KB (<code>10 / 4 = 2.5</code>) estrutura <strong>3 Páginas Lógicas (0, 1 e 2)</strong>.</li>
+                <li><strong>Fragmentação Interna:</strong> Páginas 0 e 1 têm 100% de ocupação; a Página 2 utiliza 2048 B, resultando em <strong>2048 Bytes (50%)</strong> de desperdício interno.</li>
+                <li><strong>Alocação por Demanda:</strong> Nenhuma moldura física da RAM é alocada até que a página seja efetivamente referenciada pela CPU.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; create_process --type normal</div>
+              <pre class="term-pre">[CRIAÇÃO DE PROCESSO NÃO CRÍTICO - MEMÓRIA VIRTUAL]
+Tamanho do Processo : 10 KB (10240 Bytes)
+Cálculo de Páginas  : 10 KB / 4 KB = 2.5 -&gt; <span class="c-ok">3 Páginas (0, 1 e 2)</span>
+
+Página Lógica 0 : 4096 Bytes ocupados (100%)
+Página Lógica 1 : 4096 Bytes ocupados (100%)
+<span class="c-wrn">Página Lógica 2 : 2048 Bytes ocupados (50% de uso)</span>
+Status: Tabela gerada sem alocar molduras (Por demanda).</pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 4 • Gerenciamento de Memória",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Tradução de Endereços, Page Faults, Swap e Algoritmo LRU",
+        subtitle: "Conversão Página Lógica → Moldura Física e substituição Least Recently Used",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Gerência de Faltas de Página e Swapping</div>
+              <ul class="list">
+                <li><strong>Page HIT:</strong> Tradução da Página Lógica 1 identifica mapeamento ativo na <strong>Moldura Física 12</strong>.</li>
+                <li><strong>Page Fault:</strong> Instrução sobre a Página Lógica 2 detecta ausência de moldura na RAM.</li>
+                <li><strong>Substituição LRU:</strong> Com a RAM cheia, seleciona a página há mais tempo sem referência (<strong>Pág 0 do PID 102</strong>, inativa há 45ms), salva no <strong>Swap em disco</strong> e carrega a Página 2 na <strong>Moldura 88</strong>.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; translate_address &amp; execute_step</div>
+              <pre class="term-pre"><span class="c-cmd">&gt; translate_address --process App_Navegador --page 1</span>
+Página Lógica 1 -&gt; Mapeada na Moldura Física 12 <span class="c-ok">[HIT]</span>
+
+<span class="c-cmd">&gt; execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"</span>
+<span class="c-err">[PAGE FAULT DETECTADO]: Página Lógica 2 ausente na RAM!</span>
+LRU: Página 0 do PID 102 (não usada há 45ms) -&gt; Swap (Disco)
+<span class="c-ok">Tabela atualizada: Página Lógica 2 ---&gt; Moldura Física 88.</span></pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 5 • Gerenciamento de Processos e Concorrência",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Ciclo de Vida de Processos, Syscalls e Acesso à RAM",
+        subtitle: "Transições explícitas em 5 estados e atualização em tempo real das molduras LRU",
+        html: `
+          <div class="grid-5" style="text-align:center;">
+            <div class="blk">NOVO</div>
+            <div class="blk data">PRONTO</div>
+            <div class="blk" style="border-color:var(--green);">EXECUTANDO</div>
+            <div class="blk frag">BLOQUEADO</div>
+            <div class="blk inode">CONCLUÍDO</div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Execução Integrada à Memória Virtual</div>
+              <ul class="list">
+                <li>Criação de processos com <em>Burst Time</em>, nível de prioridade (<code>1 Alta</code> / <code>2 Baixa</code>) e <em>Syscalls</em> agendadas ou aleatórias.</li>
+                <li>Durante cada passo de execução na CPU, o processo referencia páginas virtuais, gerando <strong>HITs</strong> ou <strong>Page Faults</strong> e atualizando os timestamps LRU.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; run_simulation --process App_Web --steps 3</div>
+              <pre class="term-pre">STEP 1 (t=1ms): Pág 02 -&gt; <span class="c-ok">[Moldura 05 - HIT]</span> (LRU t=1ms)
+STEP 2 (t=2ms): Pág 07 -&gt; <span class="c-ok">[Moldura 12 - HIT]</span> (LRU t=2ms)
+STEP 3 (t=3ms): Pág 04 -&gt; <span class="c-err">[PAGE FAULT!]</span> -&gt; Moldura 08
+
+Moldura 05 | PID 101 / P2 | HIT              | t = 1 ms
+Moldura 12 | PID 101 / P7 | HIT              | t = 2 ms
+Moldura 08 | PID 101 / P4 | PAGE FAULT (NEW) | t = 3 ms</pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 5 • Gerenciamento de Processos e Concorrência",
+        presenter: "Evelin Dionizio",
+        role: "A",
+        title: "Bloqueio Automático por Syscall e Exclusão Mútua (Mutex)",
+        subtitle: "Suspensão por operação de E/S e sincronização de Threads concorrentes em Região Crítica",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Transições Automáticas para BLOQUEADO</div>
+              <ul class="list">
+                <li><strong>Syscall de Disco (<code>PID 101</code>):</strong> Ao atingir <code>t=3ms</code>, dispara leitura de E/S, muda de <code>EXECUTANDO → BLOQUEADO</code> até <code>t=7ms</code> e libera a CPU para o escalonador.</li>
+                <li><strong>Exclusão Mútua com <code>Mutex</code> (<code>PID 102</code>):</strong> <code>Thread T1</code> adquire o lock livre de <code>Buffer_Video</code>; quando <code>Thread T2</code> disputa o mesmo recurso em <code>t=5ms</code>, é bloqueada na fila do Mutex.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; simulate_concurrency</div>
+              <pre class="term-pre"><span class="c-wrn">[SYSCALL DETECTADA]: PID 101 atingiu leitura em t=3ms!</span>
+- Mudança de Estado: EXECUTANDO -&gt; BLOQUEADO (até t=7ms).
+
+<span class="c-cmd">[CONCORRÊNCIA DE THREADS EM PID 102]</span>
+[t=4ms] Thread T1 acessa 'Buffer_Video' -&gt; <span class="c-ok">Adquire Mutex!</span>
+[t=5ms] Thread T2 tenta 'Buffer_Video'  -&gt; <span class="c-err">Mutex [BLOQUEADO por T1]!</span>
+        - Estado de T2: <span class="c-wrn">EXECUTANDO -&gt; BLOQUEADO (Aguardando Mutex)</span></pre>
+            </div>
+          </div>
+        `
+      },
+      {
+        section: "Etapa 5 • Gerenciamento de Processos e Concorrência",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Escalonador Combinado (Priority_RR) e Métricas Finais",
+        subtitle: "Filas multinível de prioridade com Round-Robin (Quantum = 2ms) e indicadores de CPU",
+        html: `
+          <div class="card" style="padding:16px 22px;">
+            <div class="card-title" style="margin-bottom:10px;">Linha do Tempo da CPU (0ms a 16ms • Quantum = 2ms)</div>
+            <div class="grid-7">
+              <div class="blk data">0–2ms<br>PID 101 (Q)</div>
+              <div class="blk inode">2–4ms<br>PID 103 (Q)</div>
+              <div class="blk data">4–7ms<br>PID 101 (I/O)</div>
+              <div class="blk inode">7–9ms<br>PID 103 (Fim)</div>
+              <div class="blk data">9–11ms<br>PID 101 (Fim)</div>
+              <div class="blk frag">11–13ms<br>PID 102 (Q)</div>
+              <div class="blk frag">13–16ms<br>PID 102 (Fim)</div>
+            </div>
+            <p style="font-size:12.5px;color:var(--muted);margin-top:10px;">Fila P1 (Alta: PID 101, PID 103) executa com preempção de 2ms e retorno de E/S em t=8ms; Fila P2 (Baixa: PID 102) assume após esvaziamento da P1.</p>
+          </div>
+          <div class="grid-4">
+            <div class="kpi"><div class="kpi-val">6.33 ms</div><div class="kpi-lbl">Tempo Médio de Espera (AWT)</div></div>
+            <div class="kpi"><div class="kpi-val">12.00 ms</div><div class="kpi-lbl">Turnaround Médio (ATT)</div></div>
+            <div class="kpi"><div class="kpi-val">6 trocas</div><div class="kpi-lbl">Trocas de Contexto Totais</div></div>
+            <div class="kpi"><div class="kpi-val" style="color:var(--green);">100%</div><div class="kpi-lbl">Utilização Global da CPU</div></div>
+          </div>
+        `
+      },
+      {
+        section: "Conclusão & Verificação",
+        presenter: "Pedro Henrique",
+        role: "B",
+        title: "Validação Automatizada e Síntese do Projeto",
+        subtitle: "23 suítes de testes unitários e de integração aprovadas em Python 3 e Node.js",
+        html: `
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-title">Cobertura Integral das 5 Etapas</div>
+              <ul class="list">
+                <li><strong>Etapa 1 (Testes 01–03):</strong> Árvore hierárquica, CRUD, i-nodes, Contígua e Compactação.</li>
+                <li><strong>Etapa 2 (Testes 04–07):</strong> Braço SSTF/SCAN/C-SCAN/FCFS, RAID 5 XOR e SSD FTL.</li>
+                <li><strong>Etapa 3 (Testes 08–13):</strong> SHA-256 + Salt, Dual Mode, ACL, Cifra CTR e Integridade.</li>
+                <li><strong>Etapa 4 (Testes 14–18):</strong> RAM Reservada, Paginação, Page Faults, Swap e LRU.</li>
+                <li><strong>Etapa 5 (Testes 19–23):</strong> Syscalls, Threads/Mutex, Priority_RR e Métricas.</li>
+              </ul>
+            </div>
+            <div class="term-box">
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; test_all.py &amp;&amp; test_all.js</div>
+              <pre class="term-pre"><span class="c-cmd">$ python test_all.py &amp;&amp; node test_all.js</span>
+
+[ETAPA 1] Sistema de Arquivos ............ <span class="c-ok">OK (3/3)</span>
+[ETAPA 2] Entrada/Saída, RAID &amp; SSD ...... <span class="c-ok">OK (4/4)</span>
+[ETAPA 3] Segurança, ACL &amp; Criptografia .. <span class="c-ok">OK (6/6)</span>
+[ETAPA 4] Memória Real &amp; Virtual LRU ..... <span class="c-ok">OK (5/5)</span>
+[ETAPA 5] Processos, Mutex &amp; Priority_RR . <span class="c-ok">OK (5/5)</span>
+
+<span class="c-ok">=== TODOS OS 23 TESTES PASSARAM COM 100% DE SUCESSO! ===</span>
+github.com/EvelinDionizio/Sistema-de-Arquivos-FS-</pre>
+            </div>
+          </div>
+        `
+      }
+    ];
+
+    let idx = 0;
+
+    function render() {
+      const s = SLIDES[idx];
+      document.getElementById("slideSection").textContent = s.section;
+      document.getElementById("slideTitle").textContent = s.title;
+      document.getElementById("slideSubtitle").textContent = s.subtitle;
+      document.getElementById("presenterName").textContent = s.presenter;
+      document.getElementById("slideBody").innerHTML = s.html;
+      document.getElementById("slideCounter").textContent = `${String(idx + 1).padStart(2, "0")} / ${SLIDES.length}`;
+
+      const dot = document.getElementById("presenterDot");
+      const bar = document.getElementById("accentBar");
+      if (s.role === "A") {
+        dot.style.background = "var(--evelin)";
+        bar.style.background = "linear-gradient(90deg, var(--evelin), #8b5cf6)";
+      } else {
+        dot.style.background = "var(--pedro)";
+        bar.style.background = "linear-gradient(90deg, var(--pedro), #3b82f6)";
+      }
+    }
+
+    document.getElementById("btnPrev").onclick = () => { if (idx > 0) { idx--; render(); } };
+    document.getElementById("btnNext").onclick = () => { if (idx < SLIDES.length - 1) { idx++; render(); } };
+    document.getElementById("btnTheme").onclick = () => {
+      const root = document.documentElement;
+      root.setAttribute("data-theme", root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    };
+    document.getElementById("btnFS").onclick = () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+      else document.exitFullscreen().catch(() => {});
+    };
+    document.getElementById("btnPDF").onclick = () => {
+      document.documentElement.setAttribute("data-theme", "light");
+      const container = document.getElementById("printContainer");
+      container.style.display = "block";
+      container.innerHTML = SLIDES.map((s, i) => `
+        <section class="deck">
+          <div class="top-bar-accent" style="background:${s.role === 'A' ? '#db2777' : '#0891b2'}"></div>
+          <header class="slide-header">
+            <div>
+              <div class="section-tag">${s.section}</div>
+              <h1 class="slide-title">${s.title}</h1>
+              <p class="slide-subtitle">${s.subtitle}</p>
+            </div>
+            <div class="presenter-pill">
+              <span class="dot" style="background:${s.role === 'A' ? '#db2777' : '#0891b2'}"></span>
+              <span>${s.presenter}</span>
+            </div>
+          </header>
+          <main class="slide-body">${s.html}</main>
+          <footer class="slide-footer">
+            <div>Sistemas Operacionais • Prof. Douglas Veras e Silva</div>
+            <div>Slide ${String(i + 1).padStart(2, "0")} / ${SLIDES.length}</div>
+          </footer>
+        </section>
+      `).join("");
+      window.print();
+      window.location.reload();
+    };
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+        if (idx < SLIDES.length - 1) { e.preventDefault(); idx++; render(); }
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        if (idx > 0) { e.preventDefault(); idx--; render(); }
+      } else if (e.key === "f" || e.key === "F") {
+        document.getElementById("btnFS").click();
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>
