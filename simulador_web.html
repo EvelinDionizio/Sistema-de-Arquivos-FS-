@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ModularOS v5.0 — Terminal Web Interativo (Etapas 1 a 5)</title>
+  <title>ModularOS v5.0 — Simulador de Sistema Operacional Modular</title>
   <style>
     :root {
       --bg-app: #060a13;
@@ -18,7 +18,6 @@
       --amber: #f59e0b;
       --red: #ef4444;
       --purple: #a855f7;
-      --pink: #ec4899;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -94,27 +93,55 @@
 
     .pill.kernel { border-color: rgba(34, 197, 94, 0.55); color: #4ade80; }
     .pill.user   { border-color: rgba(245, 158, 11, 0.55); color: #fbbf24; }
-    .pill.link-pill {
-      text-decoration: none;
-      color: #7dd3fc;
-      border-color: rgba(56, 189, 248, 0.45);
-      background: rgba(56, 189, 248, 0.12);
+
+    .view-btn {
+      background: var(--bg-card);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       transition: 0.15s ease;
     }
-    .pill.link-pill:hover {
-      background: rgba(56, 189, 248, 0.24);
-      border-color: var(--accent);
-      color: #fff;
+    .view-btn:hover { color: #fff; border-color: var(--accent); }
+    .view-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.55);
     }
 
-    /* WORKSPACE 3-COLUMN GRID */
+    /* WORKSPACE TERMINAL-FIRST GRID */
     .workspace {
       flex: 1;
       display: grid;
-      grid-template-columns: 300px 1.25fr 1.05fr;
+      grid-template-columns: 260px 1.6fr 1fr;
       gap: 11px;
       padding: 11px;
       min-height: 0;
+    }
+
+    .workspace.hide-cmd {
+      grid-template-columns: 1.6fr 1fr;
+    }
+    .workspace.hide-mon {
+      grid-template-columns: 260px 1fr;
+    }
+    .workspace.terminal-only,
+    .workspace.hide-cmd.hide-mon {
+      grid-template-columns: 1fr;
+    }
+    .workspace.hide-cmd #panelCmd,
+    .workspace.terminal-only #panelCmd {
+      display: none;
+    }
+    .workspace.hide-mon #panelMon,
+    .workspace.terminal-only #panelMon {
+      display: none;
     }
 
     .panel {
@@ -156,55 +183,15 @@
     }
     .mini-btn:hover { color: #fff; border-color: var(--accent); }
 
-    /* LEFT SIDEBAR: GUIDED TOUR & ACTIONS */
+    /* LEFT SIDEBAR: SYSTEM COMMAND TRIGGERS */
     .actions-scroll {
       flex: 1;
       overflow-y: auto;
-      padding: 11px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .tour-card {
-      background: linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(168, 85, 247, 0.12));
-      border: 1px solid rgba(56, 189, 248, 0.45);
-      border-radius: 11px;
       padding: 10px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 11px;
     }
-    .tour-title {
-      font-size: 11.5px;
-      font-weight: 800;
-      color: #e0f2fe;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .tour-controls {
-      display: grid;
-      grid-template-columns: auto 1fr;
-      gap: 6px;
-    }
-    .tour-stages {
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 4px;
-    }
-    .tour-stage-btn {
-      background: rgba(15, 23, 42, 0.75);
-      border: 1px solid var(--border);
-      color: var(--text);
-      border-radius: 6px;
-      padding: 4px 0;
-      font-size: 11px;
-      font-weight: 800;
-      cursor: pointer;
-      transition: 0.15s ease;
-    }
-    .tour-stage-btn:hover { border-color: var(--accent); color: var(--accent); }
 
     .stage-group {
       display: flex;
@@ -219,8 +206,6 @@
       letter-spacing: 0.07em;
       color: var(--muted);
       padding-left: 2px;
-      display: flex;
-      justify-content: space-between;
     }
 
     .act-btn {
@@ -230,8 +215,8 @@
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 7px 10px;
-      font-size: 12px;
+      padding: 6.5px 9px;
+      font-size: 11.8px;
       font-weight: 600;
       cursor: pointer;
       display: flex;
@@ -260,8 +245,8 @@
     }
 
     .act-tag {
-      font-size: 10px;
-      padding: 2px 6px;
+      font-size: 9.8px;
+      padding: 2px 5px;
       border-radius: 5px;
       background: rgba(255, 255, 255, 0.06);
       color: var(--muted);
@@ -269,11 +254,11 @@
       flex-shrink: 0;
     }
 
-    /* DIDACTIC LIVE EXPLAINER */
+    /* TECHNICAL INFO BAR */
     .didactic-box {
-      background: linear-gradient(180deg, rgba(14, 116, 144, 0.16), rgba(15, 23, 42, 0.9));
+      background: linear-gradient(180deg, rgba(14, 116, 144, 0.14), rgba(15, 23, 42, 0.92));
       border-bottom: 1px solid var(--border);
-      padding: 10px 14px;
+      padding: 8px 14px;
       flex-shrink: 0;
     }
     .didactic-box.hidden { display: none; }
@@ -282,7 +267,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 5px;
+      margin-bottom: 4px;
     }
     .didactic-badge {
       font-size: 10px;
@@ -295,7 +280,7 @@
       border: 1px solid rgba(56, 189, 248, 0.35);
     }
     .didactic-title {
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 800;
       color: #f8fafc;
     }
@@ -303,10 +288,10 @@
       list-style: none;
       display: flex;
       flex-direction: column;
-      gap: 3px;
-      font-size: 11.8px;
+      gap: 2px;
+      font-size: 11.5px;
       color: #cbd5e1;
-      line-height: 1.4;
+      line-height: 1.38;
     }
     .didactic-bullets li::before {
       content: "▸ ";
@@ -321,7 +306,7 @@
       padding: 13px 15px;
       overflow-y: auto;
       font-family: 'Cascadia Code', Consolas, 'Courier New', monospace;
-      font-size: 12.5px;
+      font-size: 12.6px;
       line-height: 1.5;
       color: #e2e8f0;
       white-space: pre-wrap;
@@ -378,7 +363,7 @@
 
     .prompt-label {
       font-family: Consolas, monospace;
-      font-size: 12px;
+      font-size: 12.2px;
       font-weight: 700;
       color: #4ade80;
       white-space: nowrap;
@@ -407,7 +392,7 @@
     }
     .send-btn:hover { background: #7dd3fc; }
 
-    /* RIGHT VISUAL INSPECTOR (5 TABS) */
+    /* RIGHT HARDWARE MONITOR (5 TABS) */
     .tabs {
       display: grid;
       grid-template-columns: repeat(5, 1fr);
@@ -438,21 +423,21 @@
     .inspector-body {
       flex: 1;
       overflow-y: auto;
-      padding: 12px;
+      padding: 11px;
       display: flex;
       flex-direction: column;
-      gap: 11px;
+      gap: 10px;
     }
 
     .vis-card {
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 11px;
+      padding: 10px;
     }
 
     .vis-title {
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 800;
       color: #cbd5e1;
       text-transform: uppercase;
@@ -467,16 +452,16 @@
     .disk-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
+      gap: 5px;
     }
 
     .d-cell {
-      padding: 7px 5px;
+      padding: 6px 4px;
       border-radius: 7px;
       border: 1px solid var(--border);
       background: var(--bg-term);
       font-family: Consolas, monospace;
-      font-size: 10.5px;
+      font-size: 10.2px;
       text-align: center;
     }
     .d-cell.inode { border-color: rgba(168, 85, 247, 0.65); background: rgba(168, 85, 247, 0.16); color: #e9d5ff; }
@@ -496,21 +481,21 @@
       padding: 7px 9px;
       font-size: 11px;
     }
-    .kpi-box .k-val { font-size: 14px; font-weight: 800; color: var(--accent); margin-top: 2px; }
+    .kpi-box .k-val { font-size: 13.5px; font-weight: 800; color: var(--accent); margin-top: 2px; }
 
     .ram-bar {
       display: flex;
-      height: 36px;
+      height: 34px;
       border-radius: 8px;
       overflow: hidden;
       border: 1px solid var(--border);
-      margin-bottom: 8px;
+      margin-bottom: 7px;
     }
     .ram-seg {
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 10px;
+      font-size: 9.8px;
       font-weight: 800;
       color: #fff;
       overflow: hidden;
@@ -519,12 +504,12 @@
     }
 
     .proc-item {
-      padding: 8px 10px;
+      padding: 7px 9px;
       border-radius: 8px;
       background: var(--bg-term);
       border: 1px solid var(--border);
-      margin-bottom: 6px;
-      font-size: 11.5px;
+      margin-bottom: 5px;
+      font-size: 11.2px;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -535,7 +520,7 @@
     .state-badge {
       padding: 2px 7px;
       border-radius: 999px;
-      font-size: 10px;
+      font-size: 9.8px;
       font-weight: 800;
       font-family: Consolas, monospace;
       white-space: nowrap;
@@ -546,7 +531,7 @@
       padding: 1px 5px;
       border-radius: 4px;
       font-family: Consolas, monospace;
-      font-size: 10.5px;
+      font-size: 10.2px;
       font-weight: 800;
       margin-left: 2px;
     }
@@ -557,7 +542,7 @@
     .tbl-mini {
       width: 100%;
       border-collapse: collapse;
-      font-size: 11px;
+      font-size: 10.8px;
       font-family: Consolas, monospace;
     }
     .tbl-mini th, .tbl-mini td {
@@ -565,7 +550,7 @@
       border-bottom: 1px solid rgba(38, 53, 82, 0.7);
       text-align: left;
     }
-    .tbl-mini th { color: var(--muted); font-size: 10px; text-transform: uppercase; }
+    .tbl-mini th { color: var(--muted); font-size: 9.8px; text-transform: uppercase; }
 
     .lifecycle-bar {
       display: grid;
@@ -586,7 +571,7 @@
 
     .gantt-row {
       display: flex;
-      height: 34px;
+      height: 32px;
       border-radius: 7px;
       overflow: hidden;
       border: 1px solid var(--border);
@@ -597,7 +582,7 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      font-size: 9.5px;
+      font-size: 9.2px;
       font-weight: 800;
       border-right: 1px solid rgba(0,0,0,0.4);
       line-height: 1.1;
@@ -605,8 +590,10 @@
 
     @media (max-width: 1150px) {
       body { height: auto; overflow: auto; }
-      .workspace { grid-template-columns: 1fr; }
-      .term-output { min-height: 360px; }
+      .workspace,
+      .workspace.hide-cmd,
+      .workspace.hide-mon { grid-template-columns: 1fr; }
+      .term-output { min-height: 380px; }
     }
   </style>
 </head>
@@ -617,8 +604,8 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <div>
-        <div class="brand-title">ModularOS v5.0 — Simulador de Sistema Operacional Modular (Web Terminal)</div>
-        <div class="brand-sub">Prof. Douglas Veras e Silva • Evelin Dionizio &amp; Pedro Henrique</div>
+        <div class="brand-title">ModularOS v5.0 — Simulador de Sistema Operacional Modular</div>
+        <div class="brand-sub">Kernel v5.0-x64 • Subsistemas: VFS, E/S (HDD/RAID/SSD), Segurança, Memória Híbrida e Processos</div>
       </div>
     </div>
     <div class="telemetry">
@@ -627,136 +614,121 @@
       <span class="pill" id="pillDisk">💿 Disco: 1/16 Blocos</span>
       <span class="pill" id="pillRaid">⚡ RAID 5 (3 Discos)</span>
       <span class="pill" id="pillRam">🧠 RAM Fixa: 1024/4096 KB</span>
-      <a class="pill link-pill" href="apresentacao.html" target="_blank" title="Abrir apresentação de 18 slides">📽️ Slides (18)</a>
+      <button class="view-btn" id="btnOnlyTerm" onclick="toggleTerminalOnly()" title="Expandir console para modo 100% terminal">🖥️ Só Terminal</button>
+      <button class="view-btn active" id="btnToggleCmd" onclick="togglePanel('cmd')" title="Mostrar/ocultar painel de comandos">⌨️ Comandos</button>
+      <button class="view-btn active" id="btnToggleMon" onclick="togglePanel('mon')" title="Mostrar/ocultar monitor de hardware">📊 Monitor</button>
     </div>
   </header>
 
-  <!-- 3-COLUMN LIVE OS CONSOLE -->
-  <main class="workspace">
+  <!-- 3-COLUMN TERMINAL-FIRST OS WORKSPACE -->
+  <main class="workspace" id="workspace">
 
-    <!-- LEFT: GUIDED TOUR & STAGE ACTION BUTTONS -->
-    <aside class="panel">
+    <!-- LEFT: SYSTEM COMMAND TRIGGERS -->
+    <aside class="panel" id="panelCmd">
       <div class="panel-header">
-        <span>⚡ Roteiro Didático &amp; Modo Guiado</span>
+        <span>⌨️ Comandos do Sistema</span>
       </div>
       <div class="actions-scroll">
 
-        <div class="tour-card">
-          <div class="tour-title">
-            <span>🎓 Tour Guiado (Etapas 1→5)</span>
-            <span id="tourCounter" style="font-family:Consolas,monospace;color:#7dd3fc;">0 / 18</span>
-          </div>
-          <div class="tour-controls">
-            <button class="mini-btn" onclick="prevTourStep()">◀ Ant.</button>
-            <button class="act-btn primary" style="justify-content:center;padding:6px 8px;" onclick="nextTourStep()">▶ Próximo Passo</button>
-          </div>
-          <div class="tour-stages">
-            <button class="tour-stage-btn" onclick="jumpTourStage(1)" title="Ir para Etapa 1">E1</button>
-            <button class="tour-stage-btn" onclick="jumpTourStage(2)" title="Ir para Etapa 2">E2</button>
-            <button class="tour-stage-btn" onclick="jumpTourStage(3)" title="Ir para Etapa 3">E3</button>
-            <button class="tour-stage-btn" onclick="jumpTourStage(4)" title="Ir para Etapa 4">E4</button>
-            <button class="tour-stage-btn" onclick="jumpTourStage(5)" title="Ir para Etapa 5">E5</button>
-          </div>
-        </div>
-
         <div class="stage-group">
-          <div class="stage-label"><span>Geral &amp; Validação</span></div>
-          <button class="act-btn primary" onclick="runPreset('full')"><span>▶ Demo Completa (Etapas 1 a 5)</span><span class="act-tag">demo</span></button>
-          <button class="act-btn success" onclick="runAllTestsLive()"><span>✅ Rodar 23 Testes Automáticos</span><span class="act-tag">23/23</span></button>
+          <div class="stage-label">Geral &amp; Testes</div>
+          <button class="act-btn primary" onclick="runPreset('full')"><span>▶ Demo Completa (Etapas 1–5)</span><span class="act-tag">demo</span></button>
+          <button class="act-btn success" onclick="runAllTestsLive()"><span>✅ Rodar 23 Testes Automáticos</span><span class="act-tag">t</span></button>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
-            <button class="act-btn" onclick="execCommand('sysinfo')"><span>📊 sysinfo</span></button>
-            <button class="act-btn" onclick="execCommand('ps')"><span>📋 ps</span></button>
-            <button class="act-btn" onclick="resetOS()"><span>🔄 Resetar SO</span></button>
-            <button class="act-btn" onclick="clearTerminal()"><span>🧹 Limpar</span></button>
+            <button class="act-btn" onclick="execCommand('sysinfo')"><span>sysinfo</span></button>
+            <button class="act-btn" onclick="execCommand('ps')"><span>ps</span></button>
+            <button class="act-btn" onclick="resetOS()"><span>Resetar SO</span></button>
+            <button class="act-btn" onclick="clearTerminal()"><span>clear</span></button>
           </div>
         </div>
 
         <div class="stage-group">
-          <div class="stage-label"><span>Etapa 1 • Sistema de Arquivos</span><span>Evelin</span></div>
-          <button class="act-btn" onclick="runPreset('e1_tree')"><span>1.1 Árvore + app.log (10KB)</span><span class="act-tag">CRUD</span></button>
-          <button class="act-btn" onclick="runPreset('e1_frag')"><span>1.2 Mapa i-node &amp; Frag. Interna</span><span class="act-tag">Blocos</span></button>
-          <button class="act-btn" onclick="runPreset('e1_compact')"><span>1.3 Contígua + Frag. Externa + Compact</span><span class="act-tag">Defrag</span></button>
+          <div class="stage-label">1. Sistema de Arquivos</div>
+          <button class="act-btn" onclick="runPreset('e1_tree')"><span>mkdir + create 10KB + tree</span><span class="act-tag">CRUD</span></button>
+          <button class="act-btn" onclick="runPreset('e1_frag')"><span>fs_status --details</span><span class="act-tag">i-node</span></button>
+          <button class="act-btn" onclick="runPreset('e1_compact')"><span>strategy contiguous + compact</span><span class="act-tag">Defrag</span></button>
         </div>
 
         <div class="stage-group">
-          <div class="stage-label"><span>Etapa 2 • E/S, RAID 5 &amp; SSD</span><span>Evelin</span></div>
-          <button class="act-btn" onclick="runPreset('e2_sstf')"><span>2.1 Braço HDD SSTF (208 tr.)</span><span class="act-tag">HDD</span></button>
-          <button class="act-btn" onclick="runPreset('e2_cmp')"><span>2.2 Comparar SSTF×SCAN×C-SCAN×FCFS</span><span class="act-tag">4 Algos</span></button>
-          <button class="act-btn" onclick="runPreset('e2_raid5')"><span>2.3 RAID 5 + Falha Disco 2 + XOR</span><span class="act-tag">RAID 5</span></button>
-          <button class="act-btn" onclick="runPreset('e2_ssd')"><span>2.4 SSD Out-of-Place ([V]/[I]/[L])</span><span class="act-tag">FTL</span></button>
+          <div class="stage-label">2. E/S, Disco, RAID &amp; SSD</div>
+          <button class="act-btn" onclick="runPreset('e2_sstf')"><span>disk_schedule --algo sstf</span><span class="act-tag">208 tr.</span></button>
+          <button class="act-btn" onclick="runPreset('e2_cmp')"><span>Comparar 4 Algoritmos HDD</span><span class="act-tag">HDD</span></button>
+          <button class="act-btn" onclick="runPreset('e2_raid5')"><span>write_file (RAID 5 XOR)</span><span class="act-tag">RAID 5</span></button>
+          <button class="act-btn" onclick="runPreset('e2_ssd')"><span>ssd_write (FTL Out-of-Place)</span><span class="act-tag">NAND</span></button>
         </div>
 
         <div class="stage-group">
-          <div class="stage-label"><span>Etapa 3 • Segurança &amp; Proteção</span><span>Pedro</span></div>
-          <button class="act-btn" onclick="runPreset('e3_users')"><span>3.1 Usuários (Salt + SHA-256)</span><span class="act-tag">Users</span></button>
-          <button class="act-btn" onclick="runPreset('e3_acl')"><span>3.2 Login 'carlos' + ACL 750 [NEGADO]</span><span class="act-tag">ACL</span></button>
-          <button class="act-btn" onclick="runPreset('e3_kernel')"><span>3.3 Bloqueio Kernel ('carlos' → compact)</span><span class="act-tag">DualMode</span></button>
-          <button class="act-btn" onclick="runPreset('e3_enc')"><span>3.4 Criptografar + Antivírus + Auditoria</span><span class="act-tag">SHA256</span></button>
+          <div class="stage-label">3. Segurança &amp; Proteção</div>
+          <button class="act-btn" onclick="runPreset('e3_users')"><span>users (Salt + SHA-256)</span><span class="act-tag">Auth</span></button>
+          <button class="act-btn" onclick="runPreset('e3_acl')"><span>login carlos + read_file</span><span class="act-tag">ACL 750</span></button>
+          <button class="act-btn" onclick="runPreset('e3_kernel')"><span>Testar MODO_USUARIO</span><span class="act-tag">Kernel</span></button>
+          <button class="act-btn" onclick="runPreset('e3_enc')"><span>encrypt_file + antivirus_scan</span><span class="act-tag">CTR</span></button>
         </div>
 
         <div class="stage-group">
-          <div class="stage-label"><span>Etapa 4 • Memória Híbrida</span><span>Pedro</span></div>
-          <button class="act-btn" onclick="runPreset('e4_res')"><span>4.1 Drivers Críticos + Lacunas Externas</span><span class="act-tag">4 MB</span></button>
-          <button class="act-btn" onclick="runPreset('e4_comp')"><span>4.2 Compactar RAM Reservada (2048 KB)</span><span class="act-tag">Compact</span></button>
-          <button class="act-btn" onclick="runPreset('e4_lru')"><span>4.3 Paginação + HIT + Page Fault + LRU</span><span class="act-tag">Swap</span></button>
+          <div class="stage-label">4. Gerência de Memória</div>
+          <button class="act-btn" onclick="runPreset('e4_res')"><span>Drivers 4MB + Lacunas</span><span class="act-tag">Contígua</span></button>
+          <button class="act-btn" onclick="runPreset('e4_comp')"><span>memory_compact --reserved</span><span class="act-tag">Compact</span></button>
+          <button class="act-btn" onclick="runPreset('e4_lru')"><span>Paginação + Page Fault + LRU</span><span class="act-tag">Swap</span></button>
         </div>
 
         <div class="stage-group">
-          <div class="stage-label"><span>Etapa 5 • Processos &amp; CPU</span><span>Pedro</span></div>
-          <button class="act-btn" onclick="runPreset('e5_create')"><span>5.1 Criar Processos (Syscall + Prio)</span><span class="act-tag">PID</span></button>
-          <button class="act-btn" onclick="runPreset('e5_sim')"><span>5.2 Steps de CPU + Tabela RAM LRU</span><span class="act-tag">LRU</span></button>
-          <button class="act-btn" onclick="runPreset('e5_mutex')"><span>5.3 Bloqueio Syscall &amp; Mutex (T1/T2)</span><span class="act-tag">T1/T2</span></button>
-          <button class="act-btn" onclick="runPreset('e5_sched')"><span>5.4 Escalonador Priority_RR + Métricas</span><span class="act-tag">Gantt</span></button>
+          <div class="stage-label">5. Processos &amp; Escalonamento</div>
+          <button class="act-btn" onclick="runPreset('e5_create')"><span>Criar Processos + Syscalls</span><span class="act-tag">PID</span></button>
+          <button class="act-btn" onclick="runPreset('e5_sim')"><span>run_simulation (CPU × RAM)</span><span class="act-tag">LRU</span></button>
+          <button class="act-btn" onclick="runPreset('e5_mutex')"><span>simulate_concurrency (Mutex)</span><span class="act-tag">T1/T2</span></button>
+          <button class="act-btn" onclick="runPreset('e5_sched')"><span>schedule Priority_RR (2ms)</span><span class="act-tag">Gantt</span></button>
         </div>
 
       </div>
     </aside>
 
-    <!-- CENTER: REAL INTERACTIVE TERMINAL + DIDACTIC EXPLAINER -->
-    <section class="panel">
+    <!-- CENTER: MODULAROS v5.0 INTERACTIVE TERMINAL -->
+    <section class="panel" id="panelTerm">
       <div class="panel-header">
-        <span>💻 Terminal Interativo ModularOS v5.0</span>
+        <span>💻 ModularOS v5.0 — Terminal Interativo</span>
         <div style="display:flex;align-items:center;gap:6px;">
-          <button class="mini-btn" id="btnToggleDidactic" onclick="toggleDidactic()">📘 Ocultar Explicação</button>
+          <button class="mini-btn" id="btnToggleDidactic" onclick="toggleDidactic()">📘 Info Técnica</button>
         </div>
       </div>
 
       <div class="didactic-box" id="didacticBox">
         <div class="didactic-head">
-          <span class="didactic-title" id="didacticTitle">Kernel ModularOS v5.0 pronto para simulação</span>
-          <span class="didactic-badge" id="didacticStage">VISÃO GERAL</span>
+          <span class="didactic-title" id="didacticTitle">ModularOS Kernel v5.0-x64 — Pronto</span>
+          <span class="didactic-badge" id="didacticStage">KERNEL</span>
         </div>
         <ul class="didactic-bullets" id="didacticBullets">
-          <li>Use os botões do <strong>Tour Guiado (E1→E5)</strong> à esquerda ou digite comandos UNIX reais abaixo (Tab completa comandos).</li>
-          <li>À direita, o <strong>Inspetor de Hardware</strong> reage ao vivo em 5 abas: Disco, E/S &amp; RAID, Segurança, Memória e Processos.</li>
+          <li>Digite comandos do sistema no prompt abaixo (<strong>TAB</strong> completa comandos, <strong>↑/↓</strong> navega no histórico) ou dispare operações pelo menu à esquerda.</li>
+          <li>Use os botões no topo (<code>🖥️ Só Terminal</code>, <code>⌨️ Comandos</code>, <code>📊 Monitor</code>) para alternar entre console puro e monitoramento de hardware.</li>
         </ul>
       </div>
 
       <div class="term-output" id="termOutput"></div>
 
-      <div class="chips-bar" title="Clique para executar comando rápido no terminal">
+      <div class="chips-bar" title="Clique para executar comando no terminal">
         <button class="chip" onclick="execCommand('help')">help</button>
+        <button class="chip" onclick="execCommand('sysinfo')">sysinfo</button>
         <button class="chip" onclick="execCommand('tree')">tree</button>
         <button class="chip" onclick="execCommand('fs_status')">fs_status</button>
+        <button class="chip" onclick="execCommand('disk_schedule')">disk_schedule</button>
         <button class="chip" onclick="execCommand('raid_status')">raid_status</button>
         <button class="chip" onclick="execCommand('ssd_status')">ssd_status</button>
         <button class="chip" onclick="execCommand('users')">users</button>
         <button class="chip" onclick="execCommand('audit_log')">audit_log</button>
         <button class="chip" onclick="execCommand('memory_status')">memory_status</button>
         <button class="chip" onclick="execCommand('ps')">ps</button>
-        <button class="chip" onclick="execCommand('sysinfo')">sysinfo</button>
         <button class="chip" style="color:#4ade80;border-color:rgba(34,197,94,0.4);" onclick="execCommand('t')">t (23 testes)</button>
       </div>
 
       <form class="term-input-bar" id="cmdForm">
         <span class="prompt-label" id="promptLabel">root@modular-os:/ [KERNEL]#</span>
-        <input type="text" class="cmd-input" id="cmdInput" placeholder="Digite um comando (ex: tree, 1..5, demo5, t, help) — TAB completa..." autocomplete="off" />
+        <input type="text" class="cmd-input" id="cmdInput" placeholder="Digite um comando (ex: help, tree, 1..5, demo5, t) — TAB completa..." autocomplete="off" />
         <button type="submit" class="send-btn">Executar</button>
       </form>
     </section>
 
-    <!-- RIGHT: LIVE 5-TAB HARDWARE VISUALIZER -->
-    <aside class="panel">
+    <!-- RIGHT: LIVE 5-TAB HARDWARE MONITOR -->
+    <aside class="panel" id="panelMon">
       <div class="tabs">
         <button class="tab-btn active" onclick="switchTab('disk', this)">🧱 Disco</button>
         <button class="tab-btn" onclick="switchTab('raid', this)">💿 E/S&amp;RAID</button>
@@ -957,7 +929,7 @@
     const crypto = webCryptoShim;
 
     // =========================================================================
-    // MOTOR COMPLETO DO SIMULADOR (ETAPAS 1, 2, 3, 4 E 5) — PARIDADE NODE/PY
+    // MOTOR COMPLETO DO SIMULADOR (ETAPAS 1, 2, 3, 4 E 5)
     // =========================================================================
 function parseSize(sizeStr) {
     if (!sizeStr) return 0;
@@ -4168,7 +4140,7 @@ function parseWriteCmd(line) {
 
 
     // =========================================================================
-    // HELPERS WEB DE TERMINAL, EXPLICADOR DIDÁTICO & ESTADO VISUAL
+    // INTERFACE DE TERMINAL, MONITOR DE HARDWARE E PARIDADE CLI
     // =========================================================================
     let fs = new FileSystem();
     fs.initStage3SampleFiles();
@@ -4185,7 +4157,7 @@ function parseWriteCmd(line) {
       group: 'admin',
       octal: '750',
       sym: 'rwxr-x---',
-      status: 'Pronto para validação'
+      status: 'Sem negações recentes'
     };
 
     const KNOWN_COMMANDS = [
@@ -4202,33 +4174,45 @@ function parseWriteCmd(line) {
       'demo', 'demo1', 'demo2', 'demo3', 'demo4', 'demo5', '0', '1', '2', '3', '4', '5', 't'
     ];
 
-    const TOUR_STEPS = [
-      { id: 'e1_tree',    stage: 1, label: '1.1 Árvore & CRUD' },
-      { id: 'e1_frag',    stage: 1, label: '1.2 i-node & Frag. Interna' },
-      { id: 'e1_compact', stage: 1, label: '1.3 Contígua & Compactação' },
-      { id: 'e2_sstf',    stage: 2, label: '2.1 Braço HDD SSTF' },
-      { id: 'e2_cmp',     stage: 2, label: '2.2 Comparar 4 Algoritmos' },
-      { id: 'e2_raid5',   stage: 2, label: '2.3 RAID 5 + Falha XOR' },
-      { id: 'e2_ssd',     stage: 2, label: '2.4 SSD Out-of-Place' },
-      { id: 'e3_users',   stage: 3, label: '3.1 Usuários Salt+SHA256' },
-      { id: 'e3_acl',     stage: 3, label: '3.2 Login + ACL 750' },
-      { id: 'e3_kernel',  stage: 3, label: '3.3 Bloqueio Dual Mode' },
-      { id: 'e3_enc',     stage: 3, label: '3.4 Criptografia + Antivírus' },
-      { id: 'e4_res',     stage: 4, label: '4.1 RAM 4MB + Lacunas' },
-      { id: 'e4_comp',    stage: 4, label: '4.2 Compactar RAM' },
-      { id: 'e4_lru',     stage: 4, label: '4.3 Page Fault + Swap + LRU' },
-      { id: 'e5_create',  stage: 5, label: '5.1 Criar Processos' },
-      { id: 'e5_sim',     stage: 5, label: '5.2 Steps CPU + RAM' },
-      { id: 'e5_mutex',   stage: 5, label: '5.3 Syscall & Mutex' },
-      { id: 'e5_sched',   stage: 5, label: '5.4 Priority_RR + Métricas' }
-    ];
-    let tourIdx = -1;
-
+    const workspace = document.getElementById('workspace');
     const termOutput = document.getElementById('termOutput');
     const cmdForm = document.getElementById('cmdForm');
     const cmdInput = document.getElementById('cmdInput');
     const promptLabel = document.getElementById('promptLabel');
     const inspectorBody = document.getElementById('inspectorBody');
+
+    function syncViewButtons() {
+      const onlyTerm = workspace.classList.contains('terminal-only') ||
+        (workspace.classList.contains('hide-cmd') && workspace.classList.contains('hide-mon'));
+      const btnOnly = document.getElementById('btnOnlyTerm');
+      const btnCmd = document.getElementById('btnToggleCmd');
+      const btnMon = document.getElementById('btnToggleMon');
+      if (btnOnly) btnOnly.classList.toggle('active', onlyTerm);
+      if (btnCmd) btnCmd.classList.toggle('active', !onlyTerm && !workspace.classList.contains('hide-cmd'));
+      if (btnMon) btnMon.classList.toggle('active', !onlyTerm && !workspace.classList.contains('hide-mon'));
+    }
+
+    function toggleTerminalOnly() {
+      const turningOn = !workspace.classList.contains('terminal-only');
+      workspace.classList.remove('hide-cmd', 'hide-mon');
+      workspace.classList.toggle('terminal-only', turningOn);
+      syncViewButtons();
+      cmdInput.focus();
+    }
+
+    function togglePanel(which) {
+      if (workspace.classList.contains('terminal-only')) {
+        workspace.classList.remove('terminal-only');
+        if (which === 'cmd') {
+          workspace.classList.add('hide-mon');
+        } else {
+          workspace.classList.add('hide-cmd');
+        }
+      } else {
+        workspace.classList.toggle(which === 'cmd' ? 'hide-cmd' : 'hide-mon');
+      }
+      syncViewButtons();
+    }
 
     function escapeHTML(str) {
       return String(str)
@@ -4247,65 +4231,56 @@ function parseWriteCmd(line) {
       const box = document.getElementById('didacticBox');
       const btn = document.getElementById('btnToggleDidactic');
       const hidden = box.classList.toggle('hidden');
-      btn.textContent = hidden ? '📘 Mostrar Explicação' : '📘 Ocultar Explicação';
+      btn.textContent = hidden ? '📘 Mostrar Info' : '📘 Info Técnica';
     }
 
-    function updateDidacticForCommand(rawCmd, output) {
+    function updateDidacticForCommand(rawCmd) {
       const lower = rawCmd.toLowerCase();
       if (lower.startsWith('mkdir') || lower.startsWith('create ') || lower === 'tree' || lower === 'ls' || lower.startsWith('cd')) {
-        setDidacticNote('ETAPA 1 • ARQUIVOS', 'Hierarquia em Árvore (FSNode) & Alocação Física', [
-          'Cada diretório ou arquivo vira um nó <code>FSNode</code> com referência ao pai (<code>parent</code>) e mapa de filhos.',
-          'Sob alocação <strong>Indexada</strong>, um bloco vira <code>i-node</code> (ficha de ponteiros) e o conteúdo ocupa blocos de <strong>4 KB</strong>.'
+        setDidacticNote('ETAPA 1 • VFS', 'Árvore de Diretórios FSNode & Alocação Física', [
+          'Cada diretório ou arquivo é instanciado como nó <code>FSNode</code> com ponteiro <code>parent</code>, filhos e metadados.',
+          'Sob alocação <strong>Indexada</strong>, 1 bloco atua como <code>i-node</code> apontando para os blocos de 4 KB.'
         ]);
       } else if (lower.startsWith('fs_status') || lower.startsWith('strategy') || lower.startsWith('compact')) {
-        setDidacticNote('ETAPA 1 • FRAGMENTAÇÃO', 'Fragmentação Interna/Externa e Desfragmentação', [
-          '<strong>Interna:</strong> sobra dentro do último bloco de 4 KB (ex.: 10 KB aloca 12 KB → <strong>2.048 B</strong> livres).',
-          '<strong>Externa:</strong> lacunas entre arquivos na estratégia Contígua; <code>compact</code> agrupa os blocos ocupados no início.'
+        setDidacticNote('ETAPA 1 • BLOCOS', 'Fragmentação Interna/Externa e Desfragmentação', [
+          '<strong>Interna:</strong> espaço ocioso dentro do último bloco de 4 KB alocado.',
+          '<strong>Externa:</strong> lacunas livres dispersas no modo Contíguo consolidadas via <code>compact</code>.'
         ]);
       } else if (lower.startsWith('disk_schedule')) {
-        setDidacticNote('ETAPA 2 • DISCO HDD', 'Escalonamento do Braço Mecânico (Trilha Inicial 53)', [
-          '<strong>SSTF</strong> escolhe sempre a trilha mais próxima, reduzindo de <code>469</code> (FCFS) para <strong>208 trilhas</strong>.',
-          '<strong>SCAN</strong> vai até o cilindro 199 como elevador (<code>331</code>); <strong>C-SCAN</strong> retorna ao 0 em sentido único (<code>382</code>).'
+        setDidacticNote('ETAPA 2 • DISCO HDD', 'Escalonamento da Cabeça de Leitura (Trilha Inicial 53)', [
+          '<strong>SSTF</strong> minimiza o deslocamento buscando sempre a trilha mais próxima (<code>208 trilhas</code> vs <code>469</code> no FCFS).'
         ]);
       } else if (lower.startsWith('write_file') || lower.startsWith('raid_')) {
-        setDidacticNote('ETAPA 2 • RAID 5 XOR', 'Tolerância a Falhas com Striping e Paridade XOR', [
-          'No <strong>RAID 5 (3 discos)</strong>, a faixa grava Dados nos Discos 1 e 2 e a paridade <code>XOR(B1, B2)</code> no Disco 3.',
-          'Quando o Disco 2 falha, a operação reversível <code>(Disco 1 XOR Disco 3)</code> reconstrói 100% do bloco perdido.'
+        setDidacticNote('ETAPA 2 • RAID 5', 'Striping em Disco & Tolerância a Falhas XOR', [
+          'Dados distribuídos com paridade rotativa <code>XOR</code>; em pane no Disco 2, <code>(Disco 1 XOR Disco 3)</code> reconstrói o bloco.'
         ]);
       } else if (lower.startsWith('ssd_')) {
-        setDidacticNote('ETAPA 2 • SSD NAND', 'Escrita Out-of-Place (FTL) & Wear Leveling', [
-          'Células NAND Flash não sobrescrevem no mesmo lugar: a FTL grava em página <strong>[L] Livre</strong> e marca a antiga como <strong>[I] Inválida</strong>.',
-          'O <strong>Wear Leveling</strong> equilibra os ciclos de apagamento (P/E) mantendo a saúde uniforme em 100%.'
+        setDidacticNote('ETAPA 2 • SSD NAND', 'Flash Translation Layer (FTL) & Wear Leveling', [
+          'Escrita Out-of-Place grava em páginas livres <code>[L]</code> e marca páginas antigas como <code>[I]</code>, nivelando ciclos P/E.'
         ]);
       } else if (lower.startsWith('login') || lower.startsWith('logout') || lower === 'whoami' || lower === 'users' || lower.startsWith('useradd')) {
-        setDidacticNote('ETAPA 3 • IDENTIDADE', 'Separação Dual Mode & Hashing SHA-256 + Salt Individual', [
-          'O prompt muda dinamicamente de <code>[KERNEL]#</code> (root) para <code>[USUARIO]$</code> ao autenticar contas comuns.',
-          'Cada conta possui <strong>Salt aleatório único</strong> antes do hash <code>SHA-256</code>, neutralizando ataques de Rainbow Table.'
+        setDidacticNote('ETAPA 3 • AUTH', 'Dual Mode (Kernel/User) & SHA-256 + Salt Individual', [
+          'O shell alterna dinamicamente entre <code>[KERNEL]#</code> e <code>[USUARIO]$</code>; credenciais usam Salt aleatório único + SHA-256.'
         ]);
       } else if (lower.startsWith('read_file') || lower.startsWith('chmod') || lower.startsWith('chown')) {
-        setDidacticNote('ETAPA 3 • MATRIZ ACL', 'Controle de Acesso rwx (Dono • Grupo • Outros)', [
-          'Permissão <code>750 (rwxr-x---)</code> dá acesso total ao dono <code>root</code>, leitura ao grupo <code>admin</code> e zero aos demais.',
-          'Como <code>carlos</code> é do grupo <code>devs</code>, cai em Outros (<code>---</code>), recebe <strong>[NEGADO]</strong> e gera registro no <code>audit_log</code>.'
+        setDidacticNote('ETAPA 3 • ACL', 'Matriz de Controle de Acesso rwx & Auditoria', [
+          'Validação UNIX para Proprietário, Grupo e Outros; acessos não autorizados disparam <code>[NEGADO]</code> e gravam em <code>audit_log</code>.'
         ]);
       } else if (lower.startsWith('encrypt_file') || lower.startsWith('decrypt_file') || lower.startsWith('antivirus') || lower.startsWith('audit_log') || lower.startsWith('infect_file')) {
-        setDidacticNote('ETAPA 3 • INTEGRIDADE', 'Criptografia HMAC-SHA256 CTR & Antivírus por Hash', [
-          '<code>encrypt_file</code> cifra os dados antes de gravar nos blocos físicos do disco (proteção em repouso).',
-          '<code>antivirus_scan</code> confere assinaturas maliciosas e recalcula o hash <code>SHA-256</code> de cada bloco físico, pegando adulterações.'
+        setDidacticNote('ETAPA 3 • CRIPTO', 'Cifragem HMAC-SHA256 CTR & Integridade Física', [
+          'Criptografia aplicada nos blocos físicos antes da persistência; <code>antivirus_scan</code> detecta assinaturas e alterações de hash.'
         ]);
       } else if (lower.startsWith('create_process') && lower.includes('critical') || lower.startsWith('terminate_process') || lower.startsWith('memory_')) {
-        setDidacticNote('ETAPA 4 • RAM HÍBRIDA', 'Área Reservada Contígua (4 MB) & Compactação', [
-          'Processos <code>critical</code> ficam na área contígua sem paginação; encerrar um driver intermediário cria <strong>Fragmentação Externa</strong>.',
-          '<code>memory_compact</code> realoca os blocos ocupados e consolida as lacunas num único bloco livre contíguo de <strong>2048 KB</strong>.'
+        setDidacticNote('ETAPA 4 • RAM FIXA', 'Área Reservada Contígua (4 MB) & Compactação', [
+          'Processos críticos usam alocação contígua fixa; lacunas externas são consolidadas via <code>memory_compact --reserved</code>.'
         ]);
       } else if (lower.startsWith('create_process') || lower.startsWith('translate_address') || lower.startsWith('execute_step')) {
-        setDidacticNote('ETAPA 4 • PAGINAÇÃO LRU', 'Memória Virtual sob Demanda, Page Fault, Swap & LRU', [
-          'Processos normais dividem-se em páginas de 4 KB sem ocupar molduras iniciais na RAM (<strong>Demand Paging</strong>).',
-          'Em <strong>Page Fault</strong> com RAM cheia, o <strong>LRU</strong> envia a página mais antiga sem uso ao Swap e carrega a nova moldura.'
+        setDidacticNote('ETAPA 4 • VIRTUAL', 'Paginação sob Demanda, Page Fault, Swap & LRU', [
+          'Tabela de Páginas de 4 KB alocada por demanda; faltas de página com RAM cheia acionam substituição <code>LRU</code> e <code>Swap</code>.'
         ]);
       } else if (lower.startsWith('run_simulation') || lower.startsWith('simulate_concurrency') || lower.startsWith('schedule') || lower === 'ps') {
-        setDidacticNote('ETAPA 5 • PROCESSOS & CPU', 'Estados, Syscall, Mutex e Escalonador Priority_RR', [
-          'Processos alternam nos 5 estados (<code>NOVO→PRONTO→EXECUTANDO→BLOQUEADO→CONCLUÍDO</code>) atualizando molduras LRU da RAM.',
-          '<code>Mutex</code> protege a região crítica <code>Buffer_Video</code> entre T1/T2 e o <code>Priority_RR (q=2ms)</code> fecha com <strong>AWT 6,33ms</strong> e <strong>100% CPU</strong>.'
+        setDidacticNote('ETAPA 5 • CPU', 'Ciclo de 5 Estados, Syscalls, Mutex & Priority_RR', [
+          'Execução integrada à memória virtual, bloqueio por Syscall/Mutex e escalonamento multinível com Quantum de 2 ms.'
         ]);
       }
     }
@@ -4397,7 +4372,7 @@ function parseWriteCmd(line) {
         `  E/S & RAID   : ${fsInst.raid.level} (${fsInst.raid.numDisks} discos) | SSD Ciclos P/E: ${ssdPE} | Cabeça HDD: ${fsInst.diskScheduler.head}`,
         `  Memória RAM  : Reservada ${resUsed}/${fsInst.memoryManager.totalReservedKb} KB | Molduras Dinâmicas: ${occFrames}/${fsInst.memoryManager.numFrames} (${fsInst.memoryManager.pageReplacementAlgo})`,
         "+----------------------------------------------------------------------+",
-        "  Atalhos Rápidos: [1..5] Etapas | [0] Demo Completa | [t] 23 Testes | ps | sysinfo",
+        "  Atalhos: [1..5] Etapas | [0] Demo Completa | [t] 23 Testes | ps | sysinfo",
         "+======================================================================+"
       ].join('\n');
     }
@@ -4457,7 +4432,7 @@ function parseWriteCmd(line) {
             case 'help':
               output = [
                 '=== COMANDOS DO MODULAROS v5.0 (ETAPAS 1 A 5) ===',
-                'Atalhos: 1..5 (Demos das Etapas) | 0 (Demo Completa) | t (23 Testes) | sysinfo | ps | clear',
+                'Atalhos: 1..5 (Etapas) | 0 (Demo Completa) | t (23 Testes) | sysinfo | ps | clear',
                 '[Etapa 1] mkdir, create, read_file, update, rm, cd, pwd, ls, tree, fs_status, strategy, compact',
                 '[Etapa 2] write_file, disk_schedule, raid_status, raid_config, raid_fail, raid_recover, ssd_status, ssd_write',
                 '[Etapa 3] login, logout, whoami, users, useradd, groupadd, audit_log, chmod, chown, encrypt_file, decrypt_file, antivirus_scan, tamper_block, infect_file',
@@ -4476,7 +4451,7 @@ function parseWriteCmd(line) {
               output = formatWebPSTable(fs);
               break;
             case '0':
-            case 'demo':  output = captureConsole(() => runFullDemo(fs)); break;
+            case 'demo':  output = captureConsole(() => runFullDemo(fs)); lastSchedulerRun = true; break;
             case '1':
             case 'etapa1':
             case 'demo1': output = captureConsole(() => runStage1Demo(fs)); break;
@@ -4769,52 +4744,21 @@ function parseWriteCmd(line) {
 
       if (!silentEcho) {
         appendLog(raw, output);
-        updateDidacticForCommand(raw, output);
+        updateDidacticForCommand(raw);
       }
       refreshUI();
     }
 
     // =========================================================================
-    // TOUR GUIADO & PRESETS DE 1 CLIQUE (ETAPAS 1 A 5)
+    // GATILHOS DE COMANDOS POR SUBSISTEMA (ETAPAS 1 A 5)
     // =========================================================================
-    function updateTourCounter() {
-      const el = document.getElementById('tourCounter');
-      if (el) el.textContent = `${tourIdx >= 0 ? tourIdx + 1 : 0} / ${TOUR_STEPS.length}`;
-    }
-
-    function nextTourStep() {
-      tourIdx = (tourIdx + 1) % TOUR_STEPS.length;
-      updateTourCounter();
-      runPreset(TOUR_STEPS[tourIdx].id);
-    }
-
-    function prevTourStep() {
-      tourIdx = tourIdx <= 0 ? 0 : tourIdx - 1;
-      updateTourCounter();
-      runPreset(TOUR_STEPS[tourIdx].id);
-    }
-
-    function jumpTourStage(stageNum) {
-      const found = TOUR_STEPS.findIndex(s => s.stage === stageNum);
-      if (found >= 0) {
-        tourIdx = found;
-        updateTourCounter();
-        runPreset(TOUR_STEPS[tourIdx].id);
-      }
-    }
-
     function runPreset(code) {
-      const tPos = TOUR_STEPS.findIndex(s => s.id === code);
-      if (tPos >= 0) {
-        tourIdx = tPos;
-        updateTourCounter();
-      }
       switch (code) {
         case 'full':
           resetOS(true);
           execCommand('demo');
-          setDidacticNote('TODAS AS 5 ETAPAS', 'Demonstração Integrada Executada', [
-            'Todas as camadas rodaram em sequência: VFS/Blocos → E/S RAID/SSD → Segurança ACL/Cifra → RAM Híbrida/LRU → Processos/Priority_RR.'
+          setDidacticNote('ETAPAS 1 A 5', 'Execução Integrada de Todos os Subsistemas', [
+            'Fluxo completo executado: VFS/Blocos → E/S RAID/SSD → Segurança ACL/Cifra → RAM Híbrida/LRU → Processos/Priority_RR.'
           ]);
           break;
         case 'e1_tree':
@@ -4824,16 +4768,15 @@ function parseWriteCmd(line) {
           if (fs.resolveNode('/projetos/app.log')) fs.delete('/projetos/app.log');
           execCommand('create /projetos/app.log --size 10KB');
           execCommand('tree');
-          setDidacticNote('ETAPA 1 • PASSO 1/3', 'Árvore Hierárquica FSNode & Criação de 10 KB', [
-            'Criamos <code>/projetos/app.log</code> (10 KB = 10.240 B) sob alocação <strong>Indexada</strong>.',
-            'Veja na aba <strong>🧱 Disco</strong> à direita: 1 bloco virou <code>INODE</code> e 3 blocos receberam os dados.'
+          setDidacticNote('ETAPA 1 • VFS', 'Árvore FSNode & Alocação Indexada (10 KB)', [
+            '<code>/projetos/app.log</code> (10 KB) aloca 1 bloco <code>INODE</code> + 3 blocos físicos de 4 KB na aba <strong>Disco</strong>.'
           ]);
           break;
         case 'e1_frag':
           switchTabByName('disk');
           execCommand('fs_status --details');
-          setDidacticNote('ETAPA 1 • PASSO 2/3', 'Cálculo de Fragmentação Interna', [
-            '<code>app.log</code> tem 10 KB, mas ocupa 3 blocos de 4 KB = 12 KB físicos: sobram <strong>2.048 B</strong> ociosos no último bloco (50%).'
+          setDidacticNote('ETAPA 1 • FRAGMENTAÇÃO', 'Diagnóstico de Fragmentação Interna', [
+            '10 KB ocupam 3 blocos de 4 KB (12 KB físicos), resultando em <strong>2.048 B</strong> livres dentro do último bloco (50%).'
           ]);
           break;
         case 'e1_compact':
@@ -4850,18 +4793,16 @@ function parseWriteCmd(line) {
           execCommand('fs_status --details');
           execCommand('compact');
           execCommand('strategy indexed');
-          setDidacticNote('ETAPA 1 • PASSO 3/3', 'Fragmentação Externa (Contígua) & Desfragmentação', [
-            'Remover <code>/b.bin</code> entre <code>/a.bin</code> e <code>/c.bin</code> criou uma lacuna livre isolada.',
-            '<code>compact</code> moveu os blocos ocupados pro início, unindo todo o espaço livre no final do disco.'
+          setDidacticNote('ETAPA 1 • COMPACTAÇÃO', 'Fragmentação Externa (Contígua) & Desfragmentação', [
+            'A remoção de <code>/b.bin</code> gera uma lacuna livre entre arquivos; <code>compact</code> agrupa os blocos ocupados no início.'
           ]);
           break;
         case 'e2_sstf':
           switchTabByName('raid');
           fs.diskScheduler.head = 53;
           execCommand('disk_schedule [98,183,37,122,14] --head 53 --algo sstf');
-          setDidacticNote('ETAPA 2 • PASSO 1/4', 'Escalonamento do Braço Mecânico com SSTF', [
-            'Partindo da trilha <strong>53</strong>, o <strong>SSTF</strong> escolhe sempre a trilha mais próxima: <code>53→37→14→98→122→183</code>.',
-            'O deslocamento cai para <strong>208 trilhas</strong> (veja o gráfico SVG atualizado na aba 💿 E/S&RAID).'
+          setDidacticNote('ETAPA 2 • DISCO HDD', 'Escalonamento SSTF (Trilha Inicial 53)', [
+            'Ordem <code>53→37→14→98→122→183</code> com deslocamento total reduzido para <strong>208 trilhas</strong>.'
           ]);
           break;
         case 'e2_cmp': {
@@ -4875,8 +4816,8 @@ function parseWriteCmd(line) {
           appendLog('compare_disk_schedulers [98,183,37,122,14] --head 53', '=== COMPARATIVO DE ALGORITMOS DE DISCO (TRILHA INICIAL 53) ===\n' + summary);
           lastScheduleResult = lastScheduleCompare[0];
           refreshUI();
-          setDidacticNote('ETAPA 2 • PASSO 2/4', 'Comparativo: SSTF (208) vs SCAN (331) vs C-SCAN (382) vs FCFS (469)', [
-            'Comparando os 4 algoritmos reais para a mesma fila: <strong>SSTF</strong> economiza <strong>55,6%</strong> de movimento em relação ao FCFS.'
+          setDidacticNote('ETAPA 2 • COMPARATIVO', 'SSTF (208) vs SCAN (331) vs C-SCAN (382) vs FCFS (469)', [
+            'Mesma fila de requisições avaliada nos 4 algoritmos implementados no <code>DiskScheduler</code>.'
           ]);
           break;
         }
@@ -4887,26 +4828,24 @@ function parseWriteCmd(line) {
           if (fs.resolveNode('/dados/planilha.csv')) fs.delete('/dados/planilha.csv');
           fs.raid.setLevel('RAID 5', 3);
           execCommand('write_file /dados/planilha.csv --size 8KB');
-          setDidacticNote('ETAPA 2 • PASSO 3/4', 'RAID 5 com Paridade Matemática XOR & Reconstrução', [
-            '<code>planilha.csv</code> (8 KB) grava Bloco 01 no Disco 1, Bloco 02 no Disco 2 e <code>XOR(B1,B2)</code> no Disco 3.',
-            'Ao simular falha no Disco 2, o controlador calcula <code>(Disco 1 XOR Disco 3)</code> e recupera 100% dos bytes.'
+          setDidacticNote('ETAPA 2 • RAID 5', 'Striping, Paridade XOR e Recuperação de Falha', [
+            'Blocos gravados nos Discos 1 e 2 com paridade <code>XOR(B1, B2)</code> no Disco 3; falha no Disco 2 é reconstruída via XOR.'
           ]);
           break;
         case 'e2_ssd':
           switchTabByName('raid');
           execCommand('ssd_write /dados/cache.bin 4');
           execCommand('ssd_write /dados/cache.bin 4');
-          setDidacticNote('ETAPA 2 • PASSO 4/4', 'SSD NAND Flash: Escrita Out-of-Place [V]/[I]/[L] & Wear Leveling', [
-            'Gravamos <code>cache.bin</code> duas vezes: na 2ª escrita, as páginas antigas viram <strong style="color:#fbbf24;">[I] Inválidas</strong> e novas páginas <strong style="color:#4ade80;">[V]</strong> são alocadas em blocos livres.',
-            'Veja todos os 8 blocos Flash na aba 💿 E/S&RAID com saúde em 100% e desgaste nivelado.'
+          setDidacticNote('ETAPA 2 • SSD NAND', 'Escrita Out-of-Place [V]/[I]/[L] & Wear Leveling', [
+            'A atualização de páginas marca as antigas como <strong>[I]</strong> Inválidas e grava em páginas livres, nivelando ciclos P/E.'
           ]);
           break;
         case 'e3_users':
           fs.logout();
           switchTabByName('sec');
           execCommand('users');
-          setDidacticNote('ETAPA 3 • PASSO 1/4', 'Identidades, Salt Aleatório Individual & SHA-256', [
-            'Nenhuma senha é armazenada em texto puro: cada conta ganha um <strong>Salt hexadecimal único</strong> concatenado antes do hash <code>SHA-256</code>.'
+          setDidacticNote('ETAPA 3 • USUÁRIOS', 'UserManager com Salt Individual + SHA-256', [
+            'Senhas protegidas por Salt hexadecimal aleatório exclusivo por conta antes do resumo <code>SHA-256</code>.'
           ]);
           break;
         case 'e3_acl':
@@ -4914,9 +4853,8 @@ function parseWriteCmd(line) {
           fs.initStage3SampleFiles();
           execCommand('login --user carlos --password senha123');
           execCommand('read_file /sistema/config.sys');
-          setDidacticNote('ETAPA 3 • PASSO 2/4', 'Matriz de Acesso (ACL 750) Barrando Usuário Comum', [
-            '<code>/sistema/config.sys</code> tem permissão <code>rwxr-x--- (750)</code>: dono <code>root</code> e grupo <code>admin</code>.',
-            '<code>carlos</code> (grupo <code>devs</code>) cai em Outros (<code>---</code>), recebe <strong>[NEGADO]</strong> e fica gravado no log de auditoria.'
+          setDidacticNote('ETAPA 3 • ACL 750', 'Matriz de Acesso rwxr-x--- Negando Usuário Comum', [
+            '<code>carlos:devs</code> cai na classe Outros (<code>---</code>) de <code>/sistema/config.sys</code>, recebe <code>[NEGADO]</code> e gera evento no <code>audit_log</code>.'
           ]);
           break;
         case 'e3_kernel':
@@ -4924,9 +4862,8 @@ function parseWriteCmd(line) {
           if (fs.currentUser.username !== 'carlos') execCommand('login --user carlos --password senha123');
           execCommand('compact');
           execCommand('logout');
-          setDidacticNote('ETAPA 3 • PASSO 3/4', 'Separação Dual Mode: MODO_USUARIO vs MODO_KERNEL', [
-            'Em <code>[USUARIO]$</code>, tentar operação crítica como <code>compact</code> é barrado imediatamente pelo Kernel.',
-            'Ao rodar <code>logout</code>, o sistema devolve a sessão ao <code>root [KERNEL]#</code> com privilégio administrativo.'
+          setDidacticNote('ETAPA 3 • DUAL MODE', 'Bloqueio de Operações Privilegiadas em MODO_USUARIO', [
+            'Comandos administrativos como <code>compact</code> exigem <code>MODO_KERNEL</code>; <code>logout</code> restaura privilégios do root.'
           ]);
           break;
         case 'e3_enc':
@@ -4942,9 +4879,8 @@ function parseWriteCmd(line) {
           }
           execCommand('antivirus_scan /');
           execCommand('audit_log');
-          setDidacticNote('ETAPA 3 • PASSO 4/4', 'Criptografia HMAC-SHA256 CTR, Antivírus & Auditoria', [
-            '<code>segredo.txt</code> foi cifrado nos blocos físicos (<code>0x... Encrypted Ciphertext</code>).',
-            'O <code>antivirus_scan /</code> comparou hashes físicos SHA-256 e acusou <strong>[ALERTA]</strong> no <code>app.log</code> adulterado.'
+          setDidacticNote('ETAPA 3 • CRIPTO & AV', 'Cifra HMAC-SHA256 CTR, Antivírus & Auditoria', [
+            'Cifra em repouso aplicada nos blocos físicos; varredura acusa divergência de hash no bloco adulterado de <code>app.log</code>.'
           ]);
           break;
         case 'e4_res':
@@ -4956,16 +4892,16 @@ function parseWriteCmd(line) {
           execCommand('create_process --name "Kernel_CryptoEngine" --size 512KB --type critical');
           execCommand('terminate_process --name "Kernel_NetDriver"');
           execCommand('memory_status --reserved');
-          setDidacticNote('ETAPA 4 • PASSO 1/3', 'RAM Reservada Contígua (4 MB) & Fragmentação Externa', [
-            'Encerrar o <code>Kernel_NetDriver</code> (1024 KB) no meio deixou 2 lacunas separadas de 1 MB (2 MB livres totais, porém não contíguos).'
+          setDidacticNote('ETAPA 4 • RAM RESERVADA', 'Alocação Contígua (4 MB) & Fragmentação Externa', [
+            'Encerrar o driver intermediário cria duas lacunas separadas de 1024 KB, impedindo alocação contígua de 1536 KB.'
           ]);
           break;
         case 'e4_comp':
           fs.logout();
           switchTabByName('ram');
           execCommand('memory_compact --reserved');
-          setDidacticNote('ETAPA 4 • PASSO 2/3', 'Compactação da RAM Reservada', [
-            '<code>memory_compact</code> moveu <code>Kernel_CryptoEngine</code> para <code>[1.5 - 2.0 MB]</code> e unificou <strong>2048 KB livres contíguos</strong>.'
+          setDidacticNote('ETAPA 4 • COMPACTAÇÃO', 'Compactação da Área Reservada da RAM', [
+            '<code>memory_compact</code> realoca <code>Kernel_CryptoEngine</code> e consolida <strong>2048 KB livres contíguos</strong>.'
           ]);
           break;
         case 'e4_lru':
@@ -4984,9 +4920,8 @@ function parseWriteCmd(line) {
           execCommand('translate_address --process App_Navegador --page 1');
           execCommand('execute_step --process App_Navegador --instruction "LOAD_DATA Página 2"');
           execCommand('memory_status --virtual');
-          setDidacticNote('ETAPA 4 • PASSO 3/3', 'Paginação sob Demanda, HIT, Page Fault, Swap & LRU', [
-            'Pág 1 estava na Moldura 12 (<strong>[HIT]</strong>). Pág 2 disparou <strong>[PAGE FAULT]</strong> → algoritmo <strong>LRU</strong> moveu Pág 0 do PID 102 pro Swap e carregou na Moldura 88.',
-            'Veja na aba <strong>🧠 Memória</strong> a Tabela de Páginas completa (Pág 0 continua fora da RAM por Demanda!).'
+          setDidacticNote('ETAPA 4 • PAGINAÇÃO LRU', 'Tradução HIT/FAULT, Swapping em Disco & LRU', [
+            'Pág 1 obtém <code>[HIT]</code> na Moldura 12; Pág 2 dispara <code>[PAGE FAULT]</code> e carrega na Moldura 88 após evicção LRU para Swap.'
           ]);
           break;
         case 'e5_create':
@@ -4996,34 +4931,31 @@ function parseWriteCmd(line) {
           switchTabByName('proc');
           execCommand('create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"');
           execCommand('create_process --name "App_Render" --burst 5ms --priority 2 --syscall "random"');
-          setDidacticNote('ETAPA 5 • PASSO 1/4', 'Criação de Processos c/ Prioridade, Burst & Perfil de Syscall', [
-            '<code>App_Web (PID 101)</code> entra como <strong>PRONTO</strong> na Prioridade 1 (Alta) com Syscall agendada em <code>t=3ms</code>.',
-            '<code>App_Render (PID 102)</code> entra na Prioridade 2 (Baixa) com evento de Syscall aleatória.'
+          setDidacticNote('ETAPA 5 • PROCESSOS', 'Criação com Burst Time, Prioridade & Perfil de Syscall', [
+            '<code>App_Web (PID 101)</code> entra como <code>PRONTO</code> (Prio 1, Syscall em 3 ms) e <code>App_Render (PID 102)</code> na Prioridade 2.'
           ]);
           break;
         case 'e5_sim':
           if (!fs.memoryManager.processes['App_Web']) runPreset('e5_create');
           switchTabByName('ram');
           execCommand('run_simulation --process App_Web --steps 3');
-          setDidacticNote('ETAPA 5 • PASSO 2/4', 'Execução na CPU Integrada à RAM Dinâmica (LRU)', [
-            'Steps 1 e 2 geram <strong>HIT</strong> nas Molduras 05 e 12; Step 3 causa <strong>PAGE FAULT</strong> e carrega na Moldura 08 via LRU.'
+          setDidacticNote('ETAPA 5 • CPU × RAM', 'Referências de Páginas Durante Execução na CPU', [
+            'Steps 1 e 2 registram <code>HIT</code> (Molduras 05 e 12); Step 3 aciona <code>PAGE FAULT</code> e aloca Moldura 08 via LRU.'
           ]);
           break;
         case 'e5_mutex':
           if (!fs.memoryManager.processes['App_Web']) runPreset('e5_create');
           switchTabByName('proc');
           execCommand('simulate_concurrency');
-          setDidacticNote('ETAPA 5 • PASSO 3/4', 'Bloqueio por Syscall de Disco & Exclusão Mútua (Mutex)', [
-            '<code>PID 101</code> muda para <strong>BLOQUEADO</strong> em <code>t=3ms</code> ao iniciar leitura de disco (volta em <code>t=7ms</code>).',
-            'Em <code>PID 102</code>, <code>T1</code> adquire o Mutex <code>Buffer_Video</code> e <code>T2</code> é bloqueada aguardando na fila crítica.'
+          setDidacticNote('ETAPA 5 • CONCORRÊNCIA', 'Bloqueio por Syscall de Disco & Mutex em Região Crítica', [
+            '<code>PID 101</code> transiciona para <code>BLOQUEADO</code> em E/S; em <code>PID 102</code>, <code>T1</code> detém o <code>Mutex Buffer_Video</code> e <code>T2</code> aguarda bloqueada.'
           ]);
           break;
         case 'e5_sched':
           switchTabByName('proc');
           execCommand('schedule --algorithm Priority_RR --quantum 2ms');
-          setDidacticNote('ETAPA 5 • PASSO 4/4', 'Escalonador Priority_RR (Quantum 2ms) & Métricas Finais', [
-            'Fila Alta (PID 101 e 103) reveza de 2 em 2 ms tratando o retorno de I/O aos 8 ms; PID 102 entra só após P1 esvaziar (11–16 ms).',
-            'Métricas: <strong>AWT = 6,33 ms</strong>, <strong>ATT = 12,00 ms</strong>, <strong>6 trocas</strong> e <strong>100% CPU</strong> (veja o Gantt na aba ⚙️ Processos).'
+          setDidacticNote('ETAPA 5 • ESCALONADOR', 'Priority_RR (Quantum = 2ms) & Métricas da CPU', [
+            'Fila Alta (PID 101 e 103) executa antes da Fila Baixa (PID 102), fechando com <strong>AWT 6,33 ms</strong>, <strong>ATT 12,00 ms</strong> e <strong>100% CPU</strong>.'
           ]);
           break;
       }
@@ -5160,9 +5092,9 @@ function parseWriteCmd(line) {
       } catch (e) {
         lines.push(`[FALHA]: ${e.message}`);
       }
-      appendLog(fromCmd ? 't' : 'run_all_tests --suite completa (23 testes)', lines.join('\n'));
+      appendLog(fromCmd ? 't' : 'run_all_tests --suite completa', lines.join('\n'));
       setDidacticNote('VALIDAÇÃO • 23/23 TESTES', 'Todas as 5 Etapas Validadas com 100% de Sucesso', [
-        'Os mesmos 23 cenários das suítes <code>test_all.py</code> e <code>test_all.js</code> acabam de rodar dentro do seu navegador.'
+        'Suíte integral cobrindo VFS, E/S (SSTF/RAID 5/SSD), Segurança (Salt+SHA-256/ACL/CTR), Memória Híbrida/LRU e Processos/Priority_RR.'
       ]);
       refreshUI();
     }
@@ -5173,11 +5105,9 @@ function parseWriteCmd(line) {
       lastScheduleResult = null;
       lastScheduleCompare = null;
       lastSchedulerRun = null;
-      tourIdx = -1;
-      updateTourCounter();
       if (!silent) {
         appendLog('reset_os', '[OK] ModularOS v5.0 reinicializado em MODO_KERNEL com estrutura padrão.');
-        setDidacticNote('SISTEMA REINICIADO', 'Kernel em Estado Inicial Limpo', [
+        setDidacticNote('KERNEL', 'Sistema Reinicializado', [
           'Sessão retornada para <code>root:admin [MODO_KERNEL]</code> com 16 blocos de disco e 4 MB de RAM reservada.'
         ]);
       }
@@ -5228,10 +5158,10 @@ function parseWriteCmd(line) {
 
     function buildTrackSVG(res) {
       if (!res || !res.order || res.order.length === 0) {
-        return `<div style="font-size:11.5px;color:var(--muted);">Execute <code>disk_schedule</code> ou o botão <strong>2.1</strong> para traçar o movimento do braço.</div>`;
+        return `<div style="font-size:11px;color:var(--muted);">Execute <code>disk_schedule</code> ou selecione o algoritmo na barra à esquerda.</div>`;
       }
       const order = res.order;
-      const W = 360, H = Math.max(95, 22 + order.length * 16), padL = 16, padR = 16;
+      const W = 360, H = Math.max(90, 22 + order.length * 16), padL = 16, padR = 16;
       const xOf = t => padL + (Math.max(0, Math.min(199, t)) / 199) * (W - padL - padR);
       const pts = order.map((tr, i) => [xOf(tr), 24 + i * 15, tr]);
       const poly = pts.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
@@ -5350,7 +5280,7 @@ function parseWriteCmd(line) {
 
         const logs = fs.securityLogs.slice(-6).reverse();
         const logHTML = logs.length === 0
-          ? '<div style="font-size:11.5px;color:var(--muted);">Nenhum evento registrado ainda. Rode a Etapa 3.</div>'
+          ? '<div style="font-size:11px;color:var(--muted);">Nenhum evento registrado no log de segurança ainda.</div>'
           : logs.map(l => {
               const bad = l.message.includes('FALHA') || l.message.includes('NEGAD') || l.message.includes('INTEGRIDADE');
               return `<div class="proc-item" style="border-color:${bad ? 'rgba(239,68,68,0.45)' : 'var(--border)'};"><span style="font-size:10.8px;color:${bad ? '#fca5a5' : '#cbd5e1'};">${escapeHTML(l.message)}</span></div>`;
@@ -5367,7 +5297,7 @@ function parseWriteCmd(line) {
               <span class="state-badge" style="background:${isK ? 'rgba(34,197,94,0.18)' : 'rgba(245,158,11,0.2)'};color:${isK ? '#4ade80' : '#fbbf24'};">${isK ? 'ROOT PRIVILEGIADO' : 'RESTRITO'}</span>
             </div>
             <div style="font-size:11px;color:var(--muted);margin-top:6px;">
-              ACL atual monitorada: <code>${escapeHTML(cfgNode ? cfgNode.getFullPath() : lastACLCheck.path)}</code> → <code>${escapeHTML(cfgNode ? cfgNode.permissionsSymbolic : lastACLCheck.sym)} (${cfgNode ? cfgNode.permissionsOctal : lastACLCheck.octal})</code><br/>
+              ACL monitorada: <code>${escapeHTML(cfgNode ? cfgNode.getFullPath() : lastACLCheck.path)}</code> → <code>${escapeHTML(cfgNode ? cfgNode.permissionsSymbolic : lastACLCheck.sym)} (${cfgNode ? cfgNode.permissionsOctal : lastACLCheck.octal})</code><br/>
               Status: <strong style="color:${lastACLCheck.status.includes('NEGADO') ? '#f87171' : '#38bdf8'};">${escapeHTML(lastACLCheck.status)}</strong> | <code>segredo.txt</code>: <strong style="color:${secNode && secNode.encrypted ? '#4ade80' : '#fbbf24'};">${secNode && secNode.encrypted ? 'CIFRADO (CTR)' : 'Texto Plano'}</strong>
             </div>
           </div>
@@ -5396,7 +5326,7 @@ function parseWriteCmd(line) {
 
         const normProcs = Object.values(fs.memoryManager.processes).filter(p => p.processType !== 'critical');
         const ptHTML = normProcs.length === 0
-          ? '<div style="font-size:11.5px;color:var(--muted);">Nenhum processo paginado criado ainda. Clique nos passos da Etapa 4 ou 5.</div>'
+          ? '<div style="font-size:11px;color:var(--muted);">Nenhum processo paginado alocado no momento. Use <code>create_process</code>.</div>'
           : normProcs.map(p => {
               const pRows = Object.values(p.pages).map(pg => `
                 <tr>
@@ -5408,7 +5338,7 @@ function parseWriteCmd(line) {
               `).join('');
               return `
                 <div style="margin-bottom:8px;">
-                  <div style="font-size:11.5px;font-weight:700;margin-bottom:4px;">${escapeHTML(p.name)} (PID ${p.pid}) • Frag. Interna: <span style="color:#fbbf24;">${p.internalFragmentation} B</span></div>
+                  <div style="font-size:11.2px;font-weight:700;margin-bottom:4px;">${escapeHTML(p.name)} (PID ${p.pid}) • Frag. Interna: <span style="color:#fbbf24;">${p.internalFragmentation} B</span></div>
                   <table class="tbl-mini">
                     <thead><tr><th>Página</th><th>Moldura</th><th>Na RAM?</th><th>Uso</th></tr></thead>
                     <tbody>${pRows}</tbody>
@@ -5419,7 +5349,7 @@ function parseWriteCmd(line) {
 
         const activeFrames = fs.memoryManager.frames.filter(f => !f.isFree);
         const framesHTML = activeFrames.length === 0
-          ? '<div style="font-size:11.5px;color:var(--muted);">Nenhuma moldura ocupada na RAM Dinâmica.</div>'
+          ? '<div style="font-size:11px;color:var(--muted);">Nenhuma moldura ocupada na RAM Dinâmica.</div>'
           : activeFrames.map(f => `
               <div class="proc-item">
                 <span><strong>Moldura ${String(f.frameId).padStart(2,'0')}</strong> → PID ${f.ownerPid} (${escapeHTML(f.ownerName || '')}) / Pág ${f.logicalPage}</span>
@@ -5465,7 +5395,7 @@ function parseWriteCmd(line) {
         ` : '';
 
         const procHTML = procs.length === 0
-          ? '<div style="font-size:11.5px;color:var(--muted);">Nenhum processo de usuário criado. Clique nos botões da Etapa 4 ou 5!</div>'
+          ? '<div style="font-size:11px;color:var(--muted);">Nenhum processo de usuário ativo. Execute <code>create_process</code> ou a Etapa 5.</div>'
           : procs.map(p => {
               const stCol = p.state === 'BLOQUEADO' ? '#f87171' : '#4ade80';
               return `
@@ -5481,7 +5411,7 @@ function parseWriteCmd(line) {
 
         const mutexes = Object.values(fs.memoryManager.mutexes);
         const mtxHTML = mutexes.length === 0
-          ? '<div style="font-size:11.5px;color:var(--muted);">Nenhum Mutex em disputa ativa.</div>'
+          ? '<div style="font-size:11px;color:var(--muted);">Nenhum Mutex em disputa ativa.</div>'
           : mutexes.map(m => `
               <div class="proc-item">
                 <div>
@@ -5541,16 +5471,16 @@ function parseWriteCmd(line) {
       }
     });
 
-    // Boot banner
+    // Boot log do ModularOS
     appendLog('', [
-      '[  0.0000] ModularOS Kernel v5.0-x64 SMP (Web Browser Engine) iniciando... [  OK  ]',
+      '[  0.0000] ModularOS Kernel v5.0-x64 SMP (Browser Engine) iniciando...    [  OK  ]',
       '[  0.0124] VFS/Disk: Raiz "/" montada (16 blocos de 4 KB | INDEXED)...     [  OK  ]',
       '[  0.0289] E/S & RAID: SSTF/SCAN/FCFS, RAID 5 (XOR) e SSD FTL carregados.. [  OK  ]',
       '[  0.0415] Segurança: SHA-256 + Salt, ACL 750, Cifra CTR e Antivírus...   [  OK  ]',
       '[  0.0602] Memória & CPU: RAM Reservada 4 MB, LRU e Priority_RR ativos...  [  OK  ]',
       '',
-      'Use o botão "▶ Próximo Passo" (Tour Guiado E1→E5) ou digite comandos como:',
-      '  help | tree | 1..5 | demo | t (23 testes) | sysinfo | ps | memory_status'
+      'Digite um comando no prompt abaixo ou selecione uma operação à esquerda:',
+      '  help | sysinfo | 1..5 | demo | t (23 testes) | tree | memory_status | ps'
     ].join('\n'));
     refreshUI();
   </script>
