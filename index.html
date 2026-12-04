@@ -164,6 +164,7 @@
     .cmd-input {
       flex: 1;
       min-width: 40px;
+      min-height: 20px;
       background: transparent;
       border: none;
       outline: none;
@@ -171,8 +172,9 @@
       font-family: inherit;
       font-size: inherit;
       line-height: inherit;
-      caret-color: #f2f2f2;
+      caret-color: #16c60c;
     }
+    .cmd-input::placeholder { color: #4b5563; opacity: 1; }
 
     /* Authentic Windows Terminal ANSI palette */
     .c-green  { color: #16c60c; }
@@ -210,6 +212,7 @@
           type="text"
           id="cmdInput"
           class="cmd-input"
+          placeholder="digite um comando (ex: 1, 2, 3, 4, 5, 0, t, help)..."
           autocomplete="off"
           autocorrect="off"
           autocapitalize="off"
@@ -4102,15 +4105,25 @@ function parseWriteCmd(line) {
         appendOSOutput(formatWebPSTable(fs));
         return;
       }
-      if (cmd === '0' || cmd === 'demo') {
-        appendOSOutput(captureConsole(() => runFullDemo(fs)));
+      try {
+        if (cmd === '0' || cmd === 'demo') {
+          appendOSOutput(captureConsole(() => runFullDemo(new FileSystem())));
+          return;
+        }
+        if (cmd === 'demo1') { appendOSOutput(captureConsole(() => runStage1Demo(new FileSystem()))); return; }
+        if (cmd === 'demo2') {
+          fs.logout();
+          if (fs.resolveNode('/dados')) fs.delete('/dados');
+          appendOSOutput(captureConsole(() => runStage2Demo(fs)));
+          return;
+        }
+        if (cmd === 'demo3') { appendOSOutput(captureConsole(() => runStage3Demo(fs))); return; }
+        if (cmd === 'demo4') { appendOSOutput(captureConsole(() => runStage4Demo(fs))); return; }
+        if (cmd === 'demo5') { appendOSOutput(captureConsole(() => runStage5Demo(fs))); return; }
+      } catch (err) {
+        appendOSOutput(err.message || String(err));
         return;
       }
-      if (cmd === 'demo1') { appendOSOutput(captureConsole(() => runStage1Demo(fs))); return; }
-      if (cmd === 'demo2') { appendOSOutput(captureConsole(() => runStage2Demo(fs))); return; }
-      if (cmd === 'demo3') { appendOSOutput(captureConsole(() => runStage3Demo(fs))); return; }
-      if (cmd === 'demo4') { appendOSOutput(captureConsole(() => runStage4Demo(fs))); return; }
-      if (cmd === 'demo5') { appendOSOutput(captureConsole(() => runStage5Demo(fs))); return; }
       if (cmd === 't' || cmd === 'testes' || cmd === 'self_test') {
         run23Tests();
         return;
@@ -4484,10 +4497,19 @@ function parseWriteCmd(line) {
       }
     });
 
-    viewportEl.addEventListener('click', () => {
-      if (typeof window !== 'undefined' && window.getSelection && window.getSelection().toString()) return;
-      cmdInputEl.focus();
-    });
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('click', () => {
+        if (typeof window !== 'undefined' && window.getSelection && window.getSelection().toString()) return;
+        cmdInputEl.focus();
+      });
+    }
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('keydown', (e) => {
+        if (typeof document !== 'undefined' && !e.ctrlKey && !e.metaKey && !e.altKey && document.activeElement !== cmdInputEl) {
+          cmdInputEl.focus();
+        }
+      });
+    }
 
     // Expose helpers for automated smoke tests
     if (typeof window !== 'undefined') {
