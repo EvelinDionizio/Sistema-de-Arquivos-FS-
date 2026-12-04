@@ -335,6 +335,7 @@
           <button class="icon-btn" id="btnTheme" title="Tema Claro/Escuro">◐</button>
           <button class="icon-btn" id="btnFS" title="Tela Cheia (F)">⛶</button>
           <button class="icon-btn" id="btnPDF" title="Exportar PDF">PDF</button>
+          <a class="icon-btn" href="index.html" target="_blank" style="width:auto;padding:0 12px;text-decoration:none;font-size:12.5px;font-weight:700;" title="Abrir Terminal Web">💻 Terminal</a>
         </div>
       </footer>
     </section>
@@ -344,8 +345,8 @@
     const SLIDES = [
       {
         section: "Apresentação do Projeto",
-        presenter: "Pedro Henrique",
-        role: "B",
+        presenter: "Evelin Dionizio",
+        role: "A",
         title: "Simulador de Sistema Operacional Modular",
         subtitle: "Infraestrutura integrada em 5 etapas: do armazenamento físico à execução concorrente na CPU",
         html: `
@@ -357,16 +358,16 @@
             <div class="card"><div class="card-title">05 • Processos</div><p style="font-size:13px;color:var(--muted);">Ciclo de 5 estados, Syscalls, Mutex e Priority_RR.</p></div>
           </div>
           <div class="grid-3">
-            <div class="kpi"><div class="kpi-val" style="font-size:20px;">Evelin &amp; Pedro</div><div class="kpi-lbl">Desenvolvimento &amp; Arquitetura</div></div>
-            <div class="kpi"><div class="kpi-val" style="font-size:20px;">Python 3 &amp; Node.js</div><div class="kpi-lbl">Implementação Nativa (Zero Libs)</div></div>
+            <div class="kpi"><div class="kpi-val" style="font-size:18px;">Evelin &amp; Pedro</div><div class="kpi-lbl">Evelin (Início + Etapas 1–2) • Pedro (Etapas 3–5 + Terminal)</div></div>
+            <div class="kpi"><div class="kpi-val" style="font-size:18px;">Web • Python 3 • Node.js</div><div class="kpi-lbl">Execução no Navegador e CLI (Zero Libs)</div></div>
             <div class="kpi"><div class="kpi-val" style="font-size:20px;color:var(--green);">23 / 23 Testes</div><div class="kpi-lbl">Validação Automatizada (100%)</div></div>
           </div>
         `
       },
       {
         section: "Arquitetura do Sistema",
-        presenter: "Pedro Henrique",
-        role: "B",
+        presenter: "Evelin Dionizio",
+        role: "A",
         title: "Integração Modular entre os 5 Subsistemas",
         subtitle: "Comunicação transversal controlada pelo núcleo FileSystem",
         html: `
@@ -461,8 +462,8 @@
       },
       {
         section: "Etapa 1 • Sistema de Arquivos",
-        presenter: "Pedro Henrique",
-        role: "B",
+        presenter: "Evelin Dionizio",
+        role: "A",
         title: "Análise de Fragmentação e Rotina de Compactação",
         subtitle: "Cálculo de desperdício interno por bloco e desfragmentação física do armazenamento",
         html: `
@@ -489,8 +490,8 @@ Necessidade de Compactação       : NÃO (i-node indexado)</pre>
       },
       {
         section: "Etapa 2 • Entrada/Saída & Armazenamento",
-        presenter: "Pedro Henrique",
-        role: "B",
+        presenter: "Evelin Dionizio",
+        role: "A",
         title: "Escalonamento do Braço de Disco Mecânico (HDD)",
         subtitle: "Minimização de deslocamento sobre a fila [98, 183, 37, 122, 14] a partir da Trilha 53",
         html: `
@@ -631,8 +632,8 @@ Tentativa não autorizada registrada nos logs do sistema.</pre>
       },
       {
         section: "Etapa 3 • Segurança e Proteção",
-        presenter: "Evelin Dionizio",
-        role: "A",
+        presenter: "Pedro Henrique",
+        role: "B",
         title: "Criptografia em Repouso e Varredura de Integridade",
         subtitle: "Cifragem dos blocos físicos do disco e detecção de adulterações por Hash SHA-256",
         html: `
@@ -660,8 +661,8 @@ Resultado: Possível modificação direta não autorizada.</pre>
       },
       {
         section: "Etapa 4 • Gerenciamento de Memória",
-        presenter: "Evelin Dionizio",
-        role: "A",
+        presenter: "Pedro Henrique",
+        role: "B",
         title: "Alocação Híbrida: Área Reservada Contígua e Compactação",
         subtitle: "Região estática de 4 MB exclusiva para Kernel/Processos Críticos e unificação de lacunas",
         html: `
@@ -750,8 +751,8 @@ LRU: Página 0 do PID 102 (não usada há 45ms) -&gt; Swap (Disco)
       },
       {
         section: "Etapa 5 • Gerenciamento de Processos e Concorrência",
-        presenter: "Evelin Dionizio",
-        role: "A",
+        presenter: "Pedro Henrique",
+        role: "B",
         title: "Ciclo de Vida de Processos, Syscalls e Acesso à RAM",
         subtitle: "Transições explícitas em 5 estados e atualização em tempo real das molduras LRU",
         html: `
@@ -785,8 +786,8 @@ Moldura 08 | PID 101 / P4 | PAGE FAULT (NEW) | t = 3 ms</pre>
       },
       {
         section: "Etapa 5 • Gerenciamento de Processos e Concorrência",
-        presenter: "Evelin Dionizio",
-        role: "A",
+        presenter: "Pedro Henrique",
+        role: "B",
         title: "Bloqueio Automático por Syscall e Exclusão Mútua (Mutex)",
         subtitle: "Suspensão por operação de E/S e sincronização de Threads concorrentes em Região Crítica",
         html: `
@@ -840,35 +841,32 @@ Moldura 08 | PID 101 / P4 | PAGE FAULT (NEW) | t = 3 ms</pre>
         `
       },
       {
-        section: "Conclusão & Verificação",
+        section: "Conclusão & Terminal Web",
         presenter: "Pedro Henrique",
         role: "B",
-        title: "Validação Automatizada e Síntese do Projeto",
-        subtitle: "23 suítes de testes unitários e de integração aprovadas em Python 3 e Node.js",
+        title: "Terminal Web Interativo, 23 Testes e Demonstração ao Vivo",
+        subtitle: "Acesso direto no navegador via GitHub Pages e validação completa em Python 3 e Node.js",
         html: `
           <div class="grid-2">
             <div class="card">
-              <div class="card-title">Cobertura Integral das 5 Etapas</div>
+              <div class="card-title">Validação &amp; Terminal Web (ModularOS v5.0)</div>
               <ul class="list">
-                <li><strong>Etapa 1 (Testes 01–03):</strong> Árvore hierárquica, CRUD, i-nodes, Contígua e Compactação.</li>
-                <li><strong>Etapa 2 (Testes 04–07):</strong> Braço SSTF/SCAN/C-SCAN/FCFS, RAID 5 XOR e SSD FTL.</li>
-                <li><strong>Etapa 3 (Testes 08–13):</strong> SHA-256 + Salt, Dual Mode, ACL, Cifra CTR e Integridade.</li>
-                <li><strong>Etapa 4 (Testes 14–18):</strong> RAM Reservada, Paginação, Page Faults, Swap e LRU.</li>
-                <li><strong>Etapa 5 (Testes 19–23):</strong> Syscalls, Threads/Mutex, Priority_RR e Métricas.</li>
+                <li><strong>23 Testes Automatizados (100%):</strong> Etapas 1 (01–03), 2 (04–07), 3 (08–13), 4 (14–18) e 5 (19–23).</li>
+                <li><strong>Terminal Web Didático:</strong> Prompt <code>[KERNEL]#</code>/<code>[USUARIO]$</code>, 5 abas visuais (Disco, E/S&amp;RAID, Segurança, Memória, Processos) e Tour Guiado.</li>
+                <li><strong>Deploy Acessível:</strong> Execução direta em qualquer navegador sem instalação via GitHub Pages.</li>
               </ul>
             </div>
             <div class="term-box">
-              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; test_all.py &amp;&amp; test_all.js</div>
+              <div class="term-bar"><span class="mac-dot" style="background:#ef4444"></span><span class="mac-dot" style="background:#f59e0b"></span><span class="mac-dot" style="background:#22c55e"></span>&nbsp; Web Terminal &amp; Suítes 23/23</div>
               <pre class="term-pre"><span class="c-cmd">$ python test_all.py &amp;&amp; node test_all.js</span>
 
-[ETAPA 1] Sistema de Arquivos ............ <span class="c-ok">OK (3/3)</span>
-[ETAPA 2] Entrada/Saída, RAID &amp; SSD ...... <span class="c-ok">OK (4/4)</span>
-[ETAPA 3] Segurança, ACL &amp; Criptografia .. <span class="c-ok">OK (6/6)</span>
-[ETAPA 4] Memória Real &amp; Virtual LRU ..... <span class="c-ok">OK (5/5)</span>
-[ETAPA 5] Processos, Mutex &amp; Priority_RR . <span class="c-ok">OK (5/5)</span>
+[ETAPA 1..2] Arquivos, SSTF, RAID 5, SSD . <span class="c-ok">OK (7/7)</span>
+[ETAPA 3..5] ACL, Memória LRU, Priority_RR <span class="c-ok">OK (16/16)</span>
 
 <span class="c-ok">=== TODOS OS 23 TESTES PASSARAM COM 100% DE SUCESSO! ===</span>
-github.com/EvelinDionizio/Sistema-de-Arquivos-FS-</pre>
+
+Terminal Web (GitHub Pages):
+<span class="c-wrn">evelindionizio.github.io/Sistema-de-Arquivos-FS-</span></pre>
             </div>
           </div>
         `
